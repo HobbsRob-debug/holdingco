@@ -42,10 +42,21 @@ try {
 
   # 6. Open the tunnel and show the address
   $tlog = Join-Path $PWD 'data\tunnel.log'
-  $tun = Start-Process $CF -ArgumentList 'tunnel', '--no-autoupdate', '--url', "http://localhost:$Port" -RedirectStandardError $tlog -RedirectStandardOutput data\tunnel-out.log -WindowStyle Hidden -PassThru
+  $tun = Start-Process $CF -ArgumentList 'tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', "http://localhost:$Port" -RedirectStandardError $tlog -RedirectStandardOutput data\tunnel-out.log -WindowStyle Hidden -PassThru
   $url = $null
   for ($i = 0; $i -lt 60 -and -not $url; $i++) { Start-Sleep -Milliseconds 500; if (Test-Path $tlog) { $m = Select-String -Path $tlog -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' | Select-Object -First 1; if ($m) { $url = $m.Matches[0].Value } } }
   if (-not $url) { Say 'The tunnel did not start. See data\tunnel.log'; Read-Host 'Press Enter'; exit 1 }
+
+  # Wait until the tunnel is connected and the address exists in DNS (asking too early gets cached as "not found").
+  Say 'Waiting for the address to go live...'
+  $hostName = $url -replace '^https://', ''
+  for ($i = 0; $i -lt 90; $i++) {
+    $connected = Select-String -Path $tlog -Pattern 'Registered tunnel connection' -Quiet
+    $dns = $null; try { $dns = Resolve-DnsName $hostName -Server 1.1.1.1 -Type A -ErrorAction Stop } catch {}
+    if ($connected -and $dns) { Start-Sleep -Seconds 2; break }
+    if ($tun.HasExited) { Say 'The tunnel stopped. See data\tunnel.log'; Read-Host 'Press Enter'; exit 1 }
+    Start-Sleep -Seconds 2
+  }
 
   Say "Hobbs Financial is online:  $url"
   Write-Host "  First time? Open it, enter this setup code and create your admin login:"

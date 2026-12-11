@@ -67,11 +67,26 @@ if command -v caffeinate >/dev/null 2>&1; then caffeinate -i -w $$ & fi
 
 # 6. Open the tunnel and show the address
 TLOG="$PWD/data/tunnel.log"; : >"$TLOG"
-"$CF" tunnel --no-autoupdate --url "http://localhost:$PORT" >"$TLOG" 2>&1 &
+# http2 over TCP 443 works on home networks that block QUIC/UDP.
+"$CF" tunnel --no-autoupdate --protocol http2 --url "http://localhost:$PORT" >"$TLOG" 2>&1 &
 TUN=$!
 URL=""
 for _ in $(seq 1 60); do URL="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$TLOG" | head -1 || true)"; [ -n "$URL" ] && break; sleep 0.5; done
 [ -n "$URL" ] || { say "The tunnel did not start. See $TLOG"; exit 1; }
+
+# Wait until Cloudflare has connected the tunnel and the address exists in DNS. Asking too early makes
+# browsers and routers remember "site not found" for a while.
+say "Waiting for the address to go live…"
+HOST="${URL#https://}"
+for _ in $(seq 1 90); do
+  if grep -q 'Registered tunnel connection' "$TLOG" && nslookup "$HOST" 1.1.1.1 >/dev/null 2>&1 \
+     && curl -fs --resolve "$HOST:443:$(nslookup "$HOST" 1.1.1.1 | awk '/^Address: /{print $2}' | grep -v ':' | head -1)" "$URL/healthz" >/dev/null 2>&1; then
+    LIVE=1; break
+  fi
+  kill -0 "$TUN" 2>/dev/null || { say "The tunnel stopped. See $TLOG"; exit 1; }
+  sleep 2
+done
+[ -n "${LIVE:-}" ] || say "The address is taking longer than usual. If it shows 'site can't be reached', wait a minute and try a private window."
 
 say "Hobbs Financial is online:  $URL"
 echo "  First time? Open it, enter this setup code and create your admin login:"
