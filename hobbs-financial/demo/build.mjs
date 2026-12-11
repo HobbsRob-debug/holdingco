@@ -6,6 +6,7 @@ import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,6 +31,7 @@ if (!process.argv.includes('--skip-db') || !existsSync(demoDb)) {
   node([join(here, 'build-db.ts')]);
 }
 
+const dataId = createHash('sha256').update(readFileSync(demoDb)).digest('hex').slice(0, 16);
 const result = await build({
   entryPoints: [join(here, 'entry.js')],
   bundle: true,
@@ -47,6 +49,7 @@ const result = await build({
     '@hono/node-server/serve-static': join(here, 'shims/serve-static.js'),
   },
   define: {
+    __HF_DATA_ID__: JSON.stringify(dataId),
     __HF_ENV__: JSON.stringify({ APP_ENV: 'sandbox', DATA_ENCRYPTION_KEY: DEMO_KEY, DATABASE_PATH: 'offline-demo', HF_OFFLINE_DEMO: '1', COOKIE_SECURE: 'false', REQUIRE_MFA: 'true' }),
   },
   nodePaths: [join(here, 'node_modules'), join(appDir, 'node_modules')],

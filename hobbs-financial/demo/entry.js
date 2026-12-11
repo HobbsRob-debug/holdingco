@@ -5,7 +5,9 @@ import initSqlJs from 'sql.js/dist/sql-wasm-browser.js';
 import { configure, current } from './shims/sqlite.js';
 
 const ORIGIN = 'https://demo.hobbs.local';
-const STORE_KEY = 'hobbs-demo-db-v1';
+/* global __HF_DATA_ID__ */
+// Saves are tied to the data this file was built with, so a newer file never loads an older file's save.
+const STORE_KEY = 'hobbs-demo-db-' + __HF_DATA_ID__;
 const PASSWORD = 'Sandbox-Hobbs-2026';
 const DEMO_USERS = [
   ['admin@hobbs.example', 'Sign in as admin (Rob)'],
@@ -54,7 +56,7 @@ function save() {
 }
 async function resetDemo() {
   try { const d = await idb(); await new Promise((r) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').delete(STORE_KEY); t.oncomplete = r; t.onerror = r; }); } catch { /* ignore */ }
-  try { sessionStorage.removeItem('hobbs-demo-jar'); } catch { /* ignore */ }
+  try { sessionStorage.removeItem('hobbs-demo-jar-' + __HF_DATA_ID__); } catch { /* ignore */ }
   location.hash = '';
   location.reload();
 }
@@ -73,7 +75,7 @@ async function boot() {
   const SQL = await initSqlJs({ wasmBinary: await gunzip(document.getElementById('hf-wasm').textContent.trim()) });
   const saved = await loadSaved();
   configure(SQL, saved ?? await gunzip(document.getElementById('hf-db').textContent.trim()));
-  try { jar = new Map(JSON.parse(sessionStorage.getItem('hobbs-demo-jar') || '[]')); } catch { /* ignore */ }
+  try { jar = new Map(JSON.parse(sessionStorage.getItem('hobbs-demo-jar-' + __HF_DATA_ID__) || '[]')); } catch { /* ignore */ }
   mods = await import('./app-modules.js');
   mods.initDb('offline-demo');
   app = mods.createApp();
@@ -96,7 +98,7 @@ function storeCookies(res) {
     const k = kv.slice(0, i).trim(), v = kv.slice(i + 1);
     if (!v || /Max-Age=0/i.test(sc) || /Expires=Thu, 01 Jan 1970/i.test(sc)) jar.delete(k); else jar.set(k, v);
   }
-  try { sessionStorage.setItem('hobbs-demo-jar', JSON.stringify([...jar].filter(([k]) => k === 'hf_session'))); } catch { /* private mode */ }
+  try { sessionStorage.setItem('hobbs-demo-jar-' + __HF_DATA_ID__, JSON.stringify([...jar].filter(([k]) => k === 'hf_session'))); } catch { /* private mode */ }
 }
 
 async function go(method, path, body, isMultipart) {
