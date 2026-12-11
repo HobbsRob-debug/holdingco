@@ -1,7 +1,7 @@
 import { db } from '../../db/db.ts';
 import { nowIso } from '../../lib/dates.ts';
 
-export type NotificationType = 'payment' | 'transfer' | 'interest' | 'card' | 'security' | 'admin' | 'risk';
+export type NotificationType = 'payment' | 'transfer' | 'interest' | 'card' | 'security' | 'admin' | 'risk' | 'banking';
 
 /**
  * In-app notifications. An email/push adapter can be attached later; until then

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { db } from '../../db/db.ts';
 import { config } from '../../config.ts';
 import { nowIso, today } from '../../lib/dates.ts';
-import { decrypt } from '../../lib/crypto.ts';
+import { decrypt, encrypt } from '../../lib/crypto.ts';
 import { UserError } from '../../lib/errors.ts';
 import { D } from '../../lib/money.ts';
 
@@ -130,23 +130,33 @@ export class StarlingSandboxProvider implements BankProvider {
   readonly id = 'starling_sandbox';
   readonly dataSource = 'sandbox_api' as const;
   readonly canInitiatePayments: boolean;
-  private readonly token: string;
+  private readonly fixedToken: string | null;
   private readonly base: string;
   private readonly fetchFn: FetchFn;
 
   constructor(opts: { token?: string; base?: string; fetchFn?: FetchFn } = {}) {
-    const token = opts.token ?? config.starling.sandboxToken;
-    if (!token) throw new UserError('STARLING_SANDBOX_TOKEN is not configured on the server');
-    this.token = token;
+    this.fixedToken = opts.token ?? config.starling.sandboxToken ?? null;
+    if (!this.fixedToken && !starlingConnection()) {
+      throw new UserError('Starling is not connected yet. Add the sandbox tokens under Admin → Banking → Starling connection.');
+    }
     this.base = opts.base ?? config.starling.apiBase;
     if (!this.base.includes('sandbox')) throw new UserError('Only the Starling sandbox API is enabled at this stage');
     this.fetchFn = opts.fetchFn ?? fetch;
     this.canInitiatePayments = Boolean(config.starling.signingKeyPath && config.starling.signingKeyUid);
   }
 
+  /** Access token: env override, else the stored connection, refreshed automatically before it expires. */
+  private async token(): Promise<string> {
+    if (this.fixedToken) return this.fixedToken;
+    return starlingAccessToken(this.base, this.fetchFn);
+  }
+
   private async get<T>(path: string): Promise<T> {
-    const res = await this.fetchFn(this.base + path, { headers: { Authorization: `Bearer ${this.token}`, Accept: 'application/json' } });
-    if (!res.ok) throw new UserError(`Starling API ${res.status} on ${path.split('?')[0]}`, 502);
+    const res = await this.fetchFn(this.base + path, { headers: { Authorization: `Bearer ${await this.token()}`, Accept: 'application/json' } });
+    if (!res.ok) {
+      if (res.status === 401 && !this.fixedToken) markStarlingError('Starling rejected the access token (401). Re-enter the tokens.');
+      throw new UserError(`Starling API ${res.status} on ${path.split('?')[0]}`, 502);
+    }
     return (await res.json()) as T;
   }
 
@@ -180,14 +190,14 @@ export class StarlingSandboxProvider implements BankProvider {
       }));
   }
 
-  private signedHeaders(method: string, path: string, body: string): Record<string, string> {
+  private signedHeaders(token: string, method: string, path: string, body: string): Record<string, string> {
     const key = readFileSync(config.starling.signingKeyPath!, 'utf8');
     const date = new Date().toISOString();
     const digest = createHash('sha512').update(body).digest('base64');
     const toSign = `(request-target): ${method.toLowerCase()} ${path}\nDate: ${date}\nDigest: ${digest}`;
     const signature = createSign('RSA-SHA512').update(toSign).sign(key, 'base64');
     return {
-      Authorization: `Bearer ${this.token};Signature keyid="${config.starling.signingKeyUid}",algorithm="rsa-sha512",headers="(request-target) Date Digest",signature="${signature}"`,
+      Authorization: `Bearer ${token};Signature keyid="${config.starling.signingKeyUid}",algorithm="rsa-sha512",headers="(request-target) Date Digest",signature="${signature}"`,
       Date: date,
       Digest: digest,
       'Content-Type': 'application/json',
@@ -206,7 +216,7 @@ export class StarlingSandboxProvider implements BankProvider {
       reference: p.reference.slice(0, 18),
       amount: { currency: 'GBP', minorUnits: p.amount },
     });
-    const res = await this.fetchFn(this.base + path, { method: 'PUT', headers: this.signedHeaders('PUT', path, body), body });
+    const res = await this.fetchFn(this.base + path, { method: 'PUT', headers: this.signedHeaders(await this.token(), 'PUT', path, body), body });
     if (!res.ok) return { providerPaymentId: '', status: 'failed' as const, failureReason: `Starling rejected the payment (HTTP ${res.status})` };
     const r = (await res.json()) as any;
     return { providerPaymentId: r.paymentOrderUid, status: 'pending' as const };
@@ -220,6 +230,80 @@ export class StarlingSandboxProvider implements BankProvider {
     if (['REJECTED', 'RETURNED', 'FAILED'].includes(latest.status)) return { status: 'failed' as const, failureReason: `Starling status ${latest.status}` };
     return { status: 'pending' as const };
   }
+}
+
+// ---------------------------------------------------------------- Starling connection (tokens stored encrypted, server-side)
+
+interface StarlingConnectionRow {
+  id: number; access_token_enc: string | null; refresh_token_enc: string | null; expires_at: string | null;
+  client_id_enc: string | null; client_secret_enc: string | null; status: string; last_error: string | null; created_at: string;
+}
+
+export function starlingConnection(): StarlingConnectionRow | undefined {
+  return db().one<StarlingConnectionRow>("SELECT * FROM provider_connections WHERE provider = 'starling_sandbox' AND status = 'active' ORDER BY id DESC LIMIT 1");
+}
+
+/** Store (replace) the Starling sandbox connection. Values are encrypted at rest and never sent back to the browser. */
+export function saveStarlingConnection(input: { accessToken?: string; refreshToken?: string; clientId?: string; clientSecret?: string }): void {
+  const clean = (v?: string) => (v ?? '').trim() || null;
+  const access = clean(input.accessToken), refresh = clean(input.refreshToken), cid = clean(input.clientId), secret = clean(input.clientSecret);
+  if (!access && !refresh) throw new UserError('Enter the access token, the refresh token, or both.');
+  if (refresh && (!cid || !secret)) throw new UserError('Automatic refresh needs the application\'s client ID and client secret as well.');
+  for (const v of [access, refresh, cid, secret]) if (v && (v.length > 4000 || /\s/.test(v))) throw new UserError('Tokens must be pasted exactly, with no spaces.');
+  const d = db();
+  d.tx(() => {
+    d.run("UPDATE provider_connections SET status = 'replaced' WHERE provider = 'starling_sandbox' AND status = 'active'");
+    d.run(`INSERT INTO provider_connections (provider, label, access_token_enc, refresh_token_enc, expires_at, client_id_enc, client_secret_enc, status, created_at)
+      VALUES ('starling_sandbox', 'Starling developer sandbox', ?, ?, ?, ?, ?, 'active', ?)`,
+      access ? encrypt(access) : null, refresh ? encrypt(refresh) : null,
+      access ? new Date(Date.now() + 23 * 3600_000).toISOString() : new Date(0).toISOString(),
+      cid ? encrypt(cid) : null, secret ? encrypt(secret) : null, nowIso());
+  });
+}
+
+export function disconnectStarling(): void {
+  db().run("UPDATE provider_connections SET status = 'disconnected' WHERE provider = 'starling_sandbox' AND status = 'active'");
+}
+
+function markStarlingError(msg: string | null): void {
+  db().run("UPDATE provider_connections SET last_error = ? WHERE provider = 'starling_sandbox' AND status = 'active'", msg);
+}
+
+let refreshing: Promise<string> | null = null;
+
+export async function starlingAccessToken(base: string, fetchFn: FetchFn = fetch): Promise<string> {
+  const c = starlingConnection();
+  if (!c) throw new UserError('Starling is not connected.');
+  const fresh = c.access_token_enc && c.expires_at && Date.parse(c.expires_at) - Date.now() > 5 * 60_000;
+  if (fresh) return decrypt(c.access_token_enc!);
+  if (!c.refresh_token_enc || !c.client_id_enc || !c.client_secret_enc) {
+    if (c.access_token_enc) return decrypt(c.access_token_enc); // no way to refresh: try what we have
+    throw new UserError('The Starling access token has expired. Enter a new one under Admin → Banking.');
+  }
+  refreshing ??= (async () => {
+    try {
+      const res = await fetchFn(`${base}/oauth/access-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token', refresh_token: decrypt(c.refresh_token_enc!),
+          client_id: decrypt(c.client_id_enc!), client_secret: decrypt(c.client_secret_enc!),
+        }),
+      });
+      if (!res.ok) {
+        markStarlingError(`Token refresh failed (HTTP ${res.status}). Enter new tokens from the Starling developer portal.`);
+        throw new UserError(`Starling token refresh failed (${res.status})`, 502);
+      }
+      const t = (await res.json()) as { access_token: string; refresh_token?: string; expires_in?: number };
+      const expires = new Date(Date.now() + Math.max(60, (t.expires_in ?? 86400) - 60) * 1000).toISOString();
+      db().run('UPDATE provider_connections SET access_token_enc = ?, refresh_token_enc = ?, expires_at = ?, last_error = NULL WHERE id = ?',
+        encrypt(t.access_token), t.refresh_token ? encrypt(t.refresh_token) : c.refresh_token_enc, expires, c.id);
+      return t.access_token;
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
 }
 
 // ---------------------------------------------------------------- Manual (pay in your bank's own app)

@@ -20,7 +20,7 @@ import {
   addRule, allocateTransaction, bankAccounts, bankTransactions, createBankAccount, deleteRule, importTransactions, reconcile, reconciliationMessage,
   recordOperatingExpense, recordOwnerCapital, rules,
 } from '../../modules/banking/banking.ts';
-import { OpenBankingProvider, StarlingSandboxProvider, simulateIncoming } from '../../modules/banking/providers.ts';
+import { OpenBankingProvider, StarlingSandboxProvider, simulateIncoming, starlingConnection, saveStarlingConnection, disconnectStarling } from '../../modules/banking/providers.ts';
 import { riskReport, stressTest, setSetting, getSetting } from '../../modules/risk/risk.ts';
 import { recentAudit, verifyAuditChain, audit } from '../../modules/audit/audit.ts';
 import { GATES, attestGate, gateStatus, livePaymentsStatus, revokeGate, type GateId } from '../../modules/compliance/compliance.ts';
@@ -313,11 +313,11 @@ financeRoutes.get('/banking', (c) => {
           <div class="row"><label class="field"><span>Starling / provider account UID</span><input name="account_uid" maxlength="64"></label><label class="field"><span>Category UID</span><input name="category_uid" maxlength="64"></label></div>
           <div class="row"><label class="field"><span>Sort code</span><input name="sort_code" maxlength="8" inputmode="numeric"></label><label class="field"><span>Account number</span><input name="account_number" maxlength="8" inputmode="numeric"></label><label class="field"><span>Interest %</span><input name="yield" value="0" inputmode="decimal"></label></div>
           ${totpField()}<button class="btn">Add account</button>
-          <p class="fine">API tokens are never entered here: they are set as server environment variables (STARLING_SANDBOX_TOKEN) or obtained through the provider's consent flow.</p></form></details>`)}
+          <p class="fine">For Starling, use “Connect Starling sandbox” instead: it finds the account IDs for you.</p></form></details>`)}
       ${card('Connections', html`<dl class="dl">
-        <dt>Starling sandbox</dt><dd>${config.starling.sandboxToken ? badge('ok', 'token configured') : badge('pending', 'not configured')} ${config.starling.signingKeyPath ? badge('ok', 'payment signing key') : badge('muted', 'no signing key — payments manual')}</dd>
+        <dt>Starling sandbox</dt><dd>${starlingBadge()} ${config.starling.signingKeyPath ? badge('ok', 'payment signing key') : badge('muted', 'no signing key — payments manual')}</dd>
         <dt>Open Banking</dt><dd>${config.openBanking.clientId ? badge('ok', `${config.openBanking.provider} configured`) : badge('pending', 'not configured')}</dd></dl>
-        ${config.starling.sandboxToken ? html`<form method="post" action="/admin/banking/starling/discover" class="inline">${csrf(c)}<button class="btn small">Discover Starling sandbox accounts</button></form>` : ''}
+        <a class="btn small" href="/admin/banking/starling">${config.starling.sandboxToken || starlingConnection() ? 'Starling: link accounts / tokens' : 'Connect Starling sandbox'}</a>
         ${config.openBanking.clientId ? html`<form method="post" action="/admin/banking/open-banking/connect" class="inline">${csrf(c)}<button class="btn small">Connect a bank via Open Banking</button></form>` : ''}
         ${conns.length ? html`<ul class="list">${conns.map((k) => html`<li><span>${k.label}<small>${k.provider} · ${formatDateTime(k.created_at)}</small></span>${badge(k.status === 'active' ? 'ok' : 'muted', k.status)}</li>`)}</ul>` : ''}
         <p class="fine">Bank authentication and payment approval stay with the bank: consent and strong customer authentication happen on the bank's own screens.</p>`)}
@@ -327,7 +327,7 @@ financeRoutes.get('/banking', (c) => {
         ${rules().map((r) => html`<tr><td class="mono">${r.pattern}</td><td>${r.category}</td><td>${r.applies_to}</td><td><form method="post" action="/admin/banking/rules/${r.id}/delete" class="inline">${csrf(c)}<button class="btn small ghost" aria-label="Delete rule">✕</button></form></td></tr>`)}</tbody></table></div>
         <form method="post" action="/admin/banking/rules" class="row wrap">${csrf(c)}<label class="field"><span>Pattern</span><input name="pattern" required placeholder="waitrose|ocado"></label><label class="field"><span>Category</span><input name="category" required></label>
           <label class="field"><span>Applies to</span><select name="applies_to"><option value="any">Any</option><option value="card">Cards</option><option value="bank">Bank</option></select></label><button class="btn small">Add rule</button></form>`)}
-      ${config.isSandbox ? card('Simulate an incoming transfer (sandbox)', html`<form method="post" action="/admin/banking/simulate" class="stack">${csrf(c)}
+      ${config.isSandbox && banks.some((b) => b.provider === 'simulated') ? card('Simulate an incoming transfer (sandbox)', html`<form method="post" action="/admin/banking/simulate" class="stack">${csrf(c)}
         <label class="field"><span>Account</span><select name="bank_account_id">${banks.filter((b) => b.provider === 'simulated').map((b) => html`<option value="${b.id}">${b.name}</option>`)}</select></label>
         <div class="row"><label class="field"><span>Amount (£)</span><input name="amount" inputmode="decimal" required></label><label class="field"><span>From</span><input name="counterparty" required value="J Smith"></label></div>
         <label class="field"><span>Reference</span><input name="reference" placeholder="${members[0]?.member_ref ?? 'HF00002'} SAV"></label>
@@ -385,10 +385,78 @@ financeRoutes.post('/banking/simulate', async (c) => {
   return c.redirect('/admin/banking', 303);
 });
 
-financeRoutes.post('/banking/starling/discover', async (c) => {
+function starlingBadge(): Html {
+  if (config.starling.sandboxToken) return badge('ok', 'token set on server');
+  const k = starlingConnection();
+  if (!k) return badge('pending', 'not connected');
+  if (k.last_error) return badge('critical', 'needs attention');
+  return badge('ok', k.refresh_token_enc ? 'connected · auto-refresh' : 'connected · token expires daily');
+}
+
+financeRoutes.get('/banking/starling', async (c) => {
+  const k = starlingConnection();
+  const envToken = Boolean(config.starling.sandboxToken);
+  let accounts: { accountUid: string; defaultCategory: string; name: string; currency: string }[] = [];
+  let error: string | null = null;
+  if (envToken || k) {
+    try { accounts = await new StarlingSandboxProvider().listAccounts(); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+  }
+  const linked = new Set(bankAccounts().filter((b) => b.provider === 'starling_sandbox').map((b) => b.external_account_uid));
+  const body = html`${pageHead('Starling sandbox', 'Connect the Starling developer sandbox and link its accounts', html`<a class="btn ghost small" href="/admin/banking">Back to banking</a>`)}
+    <div class="grid-2">
+    ${card('Accounts at Starling', !envToken && !k ? empty('Connect Starling first (form on the right).')
+      : error ? html`<p>${badge('critical', 'Could not reach Starling')} ${error}</p><p class="fine">${k?.last_error ?? 'Check the tokens and try again.'}</p>`
+      : !accounts.length ? empty('Starling returned no accounts for this sandbox customer.')
+      : html`<ul class="list">${accounts.map((a) => html`<li><span>${a.name} · ${a.currency}<small>Account ${a.accountUid.slice(0, 8)}…</small></span>
+          ${linked.has(a.accountUid) ? badge('ok', 'linked') : html`<form method="post" action="/admin/banking/starling/link" class="inline">${csrf(c)}
+            <input type="hidden" name="account_uid" value="${a.accountUid}"><input type="hidden" name="category_uid" value="${a.defaultCategory}"><input type="hidden" name="name" value="${a.name}">
+            ${totpField()}<button class="btn small">Link &amp; import</button></form>`}</li>`)}</ul>
+        <p class="fine">Linked accounts sync automatically every 15 minutes (read-only). Sandbox data is labelled “Sandbox API” and is not real money.</p>`)}
+    ${card('Starling connection', html`
+      <p>${starlingBadge()}${k ? html` <small class="muted">since ${formatDateTime(k.created_at)}${k.expires_at && k.access_token_enc ? html` · current token valid until ${formatDateTime(k.expires_at)}` : ''}</small>` : ''}</p>
+      ${k?.last_error ? html`<p class="fine">${k.last_error}</p>` : ''}
+      ${envToken ? html`<p class="fine">A token is set as a server environment variable (STARLING_SANDBOX_TOKEN); it takes priority over anything entered here.</p>` : ''}
+      <form method="post" action="/admin/banking/starling/connect" class="stack" autocomplete="off">${csrf(c)}
+        <label class="field"><span>Access token</span><input name="access_token" type="password" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>Refresh token</span><input name="refresh_token" type="password" autocomplete="off" spellcheck="false"></label>
+        <div class="row"><label class="field"><span>Client ID</span><input name="client_id" type="password" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>Client secret</span><input name="client_secret" type="password" autocomplete="off" spellcheck="false"></label></div>
+        ${totpField()}<button class="btn">${k ? 'Replace tokens' : 'Connect'}</button>
+        <p class="fine">Where to find these: developer.starlingbank.com → Sandbox → your sandbox customer (access &amp; refresh token), and Applications → your app → Keys (client ID &amp; secret).
+        With the refresh token and client details the app renews the 24-hour access token itself. Everything is encrypted on the server and never shown again.</p></form>
+      ${k ? html`<form method="post" action="/admin/banking/starling/disconnect" class="inline" data-confirm="Disconnect Starling? Linked accounts stop syncing.">${csrf(c)}${totpField()}<button class="btn ghost small">Disconnect</button></form>` : ''}`)}
+    </div>`;
+  return c.html(page(c, { title: 'Starling sandbox', area: 'admin', active: 'banking', body }));
+});
+
+financeRoutes.post('/banking/starling/connect', async (c) => {
+  const f = await form(c);
+  requireStepUp(c, f.totp);
+  saveStarlingConnection({ accessToken: f.access_token, refreshToken: f.refresh_token, clientId: f.client_id, clientSecret: f.client_secret });
+  audit(actorOf(c), 'bank.starling.connect', undefined, undefined, { autoRefresh: Boolean(f.refresh_token) });
+  flash(c, 'ok', 'Starling connection saved.');
+  return c.redirect('/admin/banking/starling', 303);
+});
+
+financeRoutes.post('/banking/starling/disconnect', async (c) => {
+  const f = await form(c);
+  requireStepUp(c, f.totp);
+  disconnectStarling();
+  audit(actorOf(c), 'bank.starling.disconnect');
+  flash(c, 'ok', 'Starling disconnected.');
+  return c.redirect('/admin/banking/starling', 303);
+});
+
+financeRoutes.post('/banking/starling/link', async (c) => {
+  const f = await form(c);
+  requireStepUp(c, f.totp);
   const accounts = await new StarlingSandboxProvider().listAccounts();
-  audit(actorOf(c), 'bank.starling.discover', undefined, undefined, { count: accounts.length });
-  flash(c, 'ok', accounts.length ? `Starling sandbox accounts: ${accounts.map((a) => `${a.name} (account ${a.accountUid}, category ${a.defaultCategory})`).join('; ')}` : 'No accounts returned');
+  const a = accounts.find((x) => x.accountUid === f.account_uid && x.defaultCategory === f.category_uid);
+  if (!a) throw new UserError('That account was not returned by Starling.');
+  if (bankAccounts().some((b) => b.provider === 'starling_sandbox' && b.external_account_uid === a.accountUid)) throw new UserError('Already linked.');
+  const id = createBankAccount({ name: `Starling sandbox · ${a.name}`.slice(0, 60), institution: 'Starling Bank (sandbox)', provider: 'starling_sandbox', externalAccountUid: a.accountUid, externalCategoryUid: a.defaultCategory }, actorOf(c));
+  const r = await importTransactions(id, actorOf(c));
+  flash(c, 'ok', `Linked. Imported ${r.imported} transaction(s); ${r.matched} matched to members automatically.`);
   return c.redirect('/admin/banking', 303);
 });
 

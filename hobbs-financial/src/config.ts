@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
@@ -31,8 +32,10 @@ function loadEncryptionKey(): Buffer {
   const fromEnv = env('DATA_ENCRYPTION_KEY');
   if (fromEnv) {
     const key = Buffer.from(fromEnv, 'base64');
-    if (key.length !== 32) throw new Error('DATA_ENCRYPTION_KEY must be 32 bytes, base64 encoded');
-    return key;
+    if (key.length === 32) return key;
+    // Accept other high-entropy secrets (e.g. a hosting platform's generated value) by hashing to 32 bytes.
+    if (fromEnv.length < 32) throw new Error('DATA_ENCRYPTION_KEY must be 32 random bytes (base64) or a random string of at least 32 characters');
+    return createHash('sha256').update(fromEnv).digest();
   }
   if (appEnv === 'production') {
     throw new Error('DATA_ENCRYPTION_KEY is required in production');
@@ -51,7 +54,7 @@ export const config = {
   isSandbox: appEnv !== 'production',
   isProduction: appEnv === 'production',
   port: Number(env('PORT', '3000')),
-  baseUrl: env('BASE_URL', 'http://localhost:3000')!,
+  baseUrl: env('BASE_URL', env('RENDER_EXTERNAL_URL', 'http://localhost:3000'))!,
   dataDir,
   databasePath: env('DATABASE_PATH', resolve(dataDir, `hobbs-${appEnv}.db`))!,
   encryptionKey: loadEncryptionKey(),
@@ -63,6 +66,8 @@ export const config = {
   lockoutMinutes: 15,
   /** Hard kill-switch. Live payments also need every compliance gate attested. */
   livePaymentsEnabled: bool('LIVE_PAYMENTS_ENABLED', false),
+  /** One-time code that lets the very first administrator be created on an empty database (/setup). */
+  get setupToken(): string | undefined { return env('SETUP_TOKEN'); },
   dayCountBasis: Number(env('DAY_COUNT_BASIS', '365')),
   backupDir: resolve(env('BACKUP_DIR', 'backups')!),
   backupRetention: Number(env('BACKUP_RETENTION', '30')),

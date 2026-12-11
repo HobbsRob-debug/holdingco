@@ -1,0 +1,35 @@
+# Render Blueprint for Hobbs Financial (sandbox mode: simulated money only).
+# Render dashboard → New → Blueprint → pick this repository and branch → Apply.
+services:
+  - type: web
+    name: hobbs-financial
+    runtime: node
+    rootDir: hobbs-financial
+    branch: claude/hobbs-financial-platform-0xq7ph
+    region: frankfurt
+    plan: starter              # a persistent disk needs a paid plan (about $7/month)
+    buildCommand: npm ci
+    startCommand: node --no-warnings=ExperimentalWarning src/server.ts
+    healthCheckPath: /healthz
+    autoDeploy: true
+    disk:
+      name: hobbs-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: APP_ENV
+        value: sandbox
+      - key: DATA_DIR
+        value: /var/data
+      - key: BACKUP_DIR
+        value: /var/data/backups
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: LIVE_PAYMENTS_ENABLED
+        value: "false"
+      - key: DATA_ENCRYPTION_KEY   # generated once by Render; copy it to your password manager
+        generateValue: true
+      - key: SETUP_TOKEN           # one-time code for creating the first admin at /setup
+        generateValue: true

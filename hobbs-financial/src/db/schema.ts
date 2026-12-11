@@ -405,4 +405,12 @@ CREATE TABLE backups (
 );
 `,
   },
+  {
+    version: 2,
+    sql: `
+ALTER TABLE provider_connections ADD COLUMN client_id_enc TEXT;
+ALTER TABLE provider_connections ADD COLUMN client_secret_enc TEXT;
+ALTER TABLE provider_connections ADD COLUMN last_error TEXT;
+`,
+  },
 ];

@@ -8,6 +8,21 @@ import { audit } from './modules/audit/audit.ts';
 import { riskReport } from './modules/risk/risk.ts';
 import { notifyAdmins } from './modules/notifications/notifications.ts';
 import { getSetting, setSetting } from './modules/risk/risk.ts';
+import { syncApiAccounts } from './modules/banking/banking.ts';
+
+/** Read-only bank feed sync. Warns admins once per day if a connection keeps failing. */
+export async function bankSync(): Promise<void> {
+  const res = await syncApiAccounts();
+  const failed = res.filter((r) => r.error);
+  const got = res.reduce((n, r) => n + (r.imported ?? 0), 0);
+  setSetting('last_bank_sync', JSON.stringify({ at: new Date().toISOString(), imported: got, failed: failed.length }));
+  const unmatched = res.reduce((n, r) => n + (r.imported ?? 0) - (r.matched ?? 0), 0);
+  if (unmatched) notifyAdmins('banking', 'Bank transactions to allocate', `${unmatched} new bank transaction(s) could not be matched automatically.`, '/admin/banking');
+  if (failed.length && getSetting('bank_sync_warned', '') !== today()) {
+    notifyAdmins('banking', 'Bank sync problem', failed.map((f) => `${f.account}: ${f.error}`).join('; '), '/admin/banking');
+    setSetting('bank_sync_warned', today());
+  }
+}
 
 /**
  * Background jobs. They only ever do things that need no human authorisation:
@@ -34,5 +49,7 @@ export function startScheduler(): void {
   void safe(dailyJobs)();
   setInterval(safe(dailyJobs), 15 * 60_000);
   setInterval(safe(confirmSubmittedPayments), 5 * 60_000);
+  setTimeout(safe(bankSync), 20_000);
+  setInterval(safe(bankSync), 15 * 60_000);
   setInterval(safe(runBackup), config.backupIntervalHours * 3600_000);
 }

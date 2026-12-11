@@ -7,7 +7,9 @@ import {
 } from '../auth.ts';
 import { form } from '../util.ts';
 import { audit } from '../../modules/audit/audit.ts';
-import { getUser } from '../../modules/members/members.ts';
+import { getUser, createUser } from '../../modules/members/members.ts';
+import { db } from '../../db/db.ts';
+import { timingSafeEqual } from 'node:crypto';
 import { totpUri } from '../../lib/crypto.ts';
 import { UserError } from '../../lib/errors.ts';
 import { config } from '../../config.ts';
@@ -36,7 +38,53 @@ function authShell(title: string, body: ReturnType<typeof html>) {
   </div>`;
 }
 
+// ---------------------------------------------------------------- First-run setup (empty database only)
+
+const noUsers = () => (db().scalar<number>('SELECT COUNT(*) FROM users') ?? 0) === 0;
+
+function setupCodeOk(given: string): boolean {
+  const want = config.setupToken;
+  if (!want) return false;
+  const a = Buffer.from(given.trim()), b = Buffer.from(want);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+authRoutes.get('/setup', (c) => {
+  if (!noUsers()) return c.redirect('/login');
+  return c.html(page(c, {
+    title: 'Set up Hobbs Financial',
+    body: authShell('First-time setup', config.setupToken ? html`<p class="muted">Create the master administrator. You will set up your authenticator app on first sign-in.</p>
+      <form method="post" action="/setup" class="stack" autocomplete="off">
+        <label class="field"><span>Setup code</span><input name="setup_code" type="password" required autocomplete="off"><small class="muted">The SETUP_TOKEN value from your hosting dashboard.</small></label>
+        <label class="field"><span>Your name</span><input name="full_name" required maxlength="80" autocomplete="name"></label>
+        <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="username"></label>
+        <label class="field"><span>Password</span><input name="password" type="password" required minlength="12" autocomplete="new-password"><small class="muted">At least 12 characters.</small></label>
+        <button class="btn primary block" type="submit">Create administrator</button>
+      </form>` : html`<p>This installation has no users yet. Set a <b>SETUP_TOKEN</b> environment variable on the server, restart, and reload this page.</p>`),
+  }));
+});
+
+authRoutes.post('/setup', async (c) => {
+  if (!noUsers()) return c.redirect('/login', 303);
+  const f = await form(c);
+  if (!setupCodeOk(f.setup_code ?? '')) {
+    audit(null, 'auth.setup.bad_code', undefined, undefined, { ip: c.get('ip') });
+    flash(c, 'err', 'Setup code is not correct.');
+    return c.redirect('/setup', 303);
+  }
+  try {
+    const id = createUser({ email: f.email ?? '', fullName: f.full_name ?? '', role: 'admin', password: f.password ?? '' });
+    audit({ id, ip: c.get('ip') }, 'auth.setup.admin_created', 'user', id);
+  } catch (e) {
+    if (e instanceof UserError) { flash(c, 'err', e.message); return c.redirect('/setup', 303); }
+    throw e;
+  }
+  flash(c, 'ok', 'Administrator created. Sign in to set up two-step verification.');
+  return c.redirect('/login', 303);
+});
+
 authRoutes.get('/login', (c) => {
+  if (noUsers()) return c.redirect('/setup');
   if (c.get('user') && c.get('session')?.stage === 'active') return c.redirect(home(c.get('user')!.role));
   return c.html(page(c, {
     title: 'Sign in',

@@ -1,6 +1,8 @@
 // Must be imported first: pins the test environment before config loads.
 process.env.APP_ENV = 'test';
 process.env.REQUIRE_MFA = 'true';
+process.env.SETUP_TOKEN = 'test-setup-code-123';
+delete process.env.STARLING_SANDBOX_TOKEN;
 
 import { initDb } from '../src/db/db.ts';
 import { setBusinessDate } from '../src/lib/dates.ts';

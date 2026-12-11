@@ -72,3 +72,21 @@ test('account lockout after repeated failures', async () => {
   for (let i = 0; i < 5; i++) await app.request('/login', { method: 'POST', body: new URLSearchParams({ email: 'm@test.example', password: 'wrong' }) });
   assert.ok(db().scalar<string>("SELECT locked_until FROM users WHERE email = 'm@test.example'"));
 });
+
+test('first-run setup creates the first admin only with the setup code, then closes', async () => {
+  const { initDb } = await import('../src/db/db.ts');
+  initDb(':memory:');
+  const app = createApp();
+  assert.equal((await app.request('/login')).headers.get('location'), '/setup');
+  assert.equal((await app.request('/setup')).status, 200);
+  const body = (code: string) => new URLSearchParams({ setup_code: code, full_name: 'Rob', email: 'owner@test.example', password: 'Long-Password-2026' });
+  await app.request('/setup', { method: 'POST', body: body('wrong-code') });
+  assert.equal(db().scalar('SELECT COUNT(*) FROM users'), 0);
+  const ok = await app.request('/setup', { method: 'POST', body: body('test-setup-code-123') });
+  assert.equal(ok.headers.get('location'), '/login');
+  assert.equal(db().one<any>('SELECT role FROM users').role, 'admin');
+  // Once a user exists, setup is closed for good.
+  assert.equal((await app.request('/setup')).headers.get('location'), '/login');
+  await app.request('/setup', { method: 'POST', body: new URLSearchParams({ setup_code: 'test-setup-code-123', full_name: 'X', email: 'x@test.example', password: 'Long-Password-2026' }) });
+  assert.equal(db().scalar('SELECT COUNT(*) FROM users'), 1);
+});

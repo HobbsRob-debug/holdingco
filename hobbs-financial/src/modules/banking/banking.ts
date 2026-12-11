@@ -300,3 +300,20 @@ export function reconciliationMessage(r: Reconciliation): string {
   if (r.explained) return `Difference of ${formatGBP(r.difference!)} explained by unmatched or in-transit items`;
   return `Unexplained difference of ${formatGBP(r.difference!)} — investigate`;
 }
+
+/**
+ * Pull new balances/transactions from every API-connected bank account. Read-only: it never moves money.
+ * Called by the scheduler; failures are recorded and reported, not thrown.
+ */
+export async function syncApiAccounts(): Promise<{ account: string; imported?: number; matched?: number; error?: string }[]> {
+  const out: { account: string; imported?: number; matched?: number; error?: string }[] = [];
+  for (const b of bankAccounts().filter((x) => (x.provider === 'starling_sandbox' || x.provider === 'open_banking') && x.status === 'active')) {
+    try {
+      const r = await importTransactions(b.id, null);
+      out.push({ account: b.name, ...r });
+    } catch (e) {
+      out.push({ account: b.name, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return out;
+}

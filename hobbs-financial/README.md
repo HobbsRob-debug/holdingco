@@ -84,6 +84,7 @@ Copy `.env.example` and set values in your host's secret store, never in git.
 | `DATA_ENCRYPTION_KEY` | 32-byte base64 key; **required in production**. Keep a copy in your password manager, because backups cannot be read without it |
 | `COOKIE_SECURE` | `true` behind HTTPS |
 | `LIVE_PAYMENTS_ENABLED` | Hard kill switch; defaults to `false` |
+| `SETUP_TOKEN` | One-time code for creating the first admin at `/setup` on an empty database |
 | `STARLING_SANDBOX_TOKEN` | Token from the Starling developer sandbox (api-sandbox only) |
 | `STARLING_SIGNING_KEY_PATH` / `STARLING_SIGNING_KEY_UID` | Request-signing key for Starling payments. Payments are refused without it |
 | `OPEN_BANKING_CLIENT_ID` / `OPEN_BANKING_CLIENT_SECRET` | Authorised Open Banking provider credentials (TrueLayer-compatible, sandbox by default) |
@@ -91,11 +92,19 @@ Copy `.env.example` and set values in your host's secret store, never in git.
 
 ### Connecting Starling sandbox
 
-1. Create a free account at developer.starlingbank.com and a sandbox customer.
-2. Set `STARLING_SANDBOX_TOKEN` and restart the app.
-3. Go to *Admin → Banking → Discover Starling accounts* to link the account and import its balances and transactions.
+Enter the tokens in the app under *Admin → Banking → Connect Starling sandbox*. They're encrypted on the server and never shown again. Alternatively, set `STARLING_SANDBOX_TOKEN` as an environment variable; that takes priority.
 
-## Low-cost hosting
+## Put it online (Render, about $7/month)
+
+1. In Render, choose **New → Blueprint** and connect the `holdingco` GitHub repository. Render reads `render.yaml` and builds the app from branch `claude/hobbs-financial-platform-0xq7ph`. Click **Apply**.
+2. When it's live, open the service, then **Environment**. Copy `DATA_ENCRYPTION_KEY` into your password manager, then copy `SETUP_TOKEN`.
+3. Visit the site's URL. It opens **First-time setup**: enter the setup code and create your admin login. Then scan the QR code with your authenticator app.
+4. Go to **Admin → Banking → Connect Starling sandbox** and paste the sandbox customer's access token and refresh token, plus the application's client ID and secret. The app then renews the token itself, so you don't have to paste a new one each day. Click **Link & import**. Linked accounts sync every 15 minutes.
+5. Under **Admin → Members**, add your family members. Each one signs in and sets up their own authenticator app.
+
+On iPhone, open the site in Safari, tap Share, then **Add to Home Screen** to install it as an app.
+
+## Low-cost hosting alternatives
 
 The app is one Node process with one SQLite file, so it needs no database server.
 
