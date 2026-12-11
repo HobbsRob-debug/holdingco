@@ -40,3 +40,13 @@ test('TOTP matches RFC 6238 test vector and blocks replay', () => {
   assert.equal(verifyTotp(secret, code, step!, now), null, 'same code cannot be used twice');
   assert.equal(verifyTotp(secret, '000000x', 0, now), null);
 });
+
+test('off-site backups are fully encrypted and tamper-evident', async () => {
+  const { encryptBackup, decryptBackup } = await import('../src/backup.ts');
+  const plain = Buffer.from('SQLite format 3\u0000 Eleanor Hobbs HF00003 balance 4093685');
+  const enc = encryptBackup(plain);
+  assert.ok(!enc.includes(Buffer.from('Eleanor')), 'no readable content');
+  assert.deepEqual(decryptBackup(enc), plain);
+  enc[enc.length - 1] ^= 1;
+  assert.throws(() => decryptBackup(enc));
+});

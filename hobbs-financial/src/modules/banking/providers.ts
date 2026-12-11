@@ -1,4 +1,4 @@
-import { createHash, createSign, randomUUID } from 'node:crypto';
+import { createHash, createSign, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { db } from '../../db/db.ts';
 import { config } from '../../config.ts';
@@ -121,14 +121,14 @@ export function simulateOutgoing(bankAccountId: number, amount: number, counterp
 type FetchFn = typeof fetch;
 
 /**
- * Starling Bank Public API v2 against the developer sandbox (api-sandbox.starlingbank.com).
- * Read endpoints use the sandbox access token. Payments require Starling's request
- * signing (RSA-SHA512 over "(request-target) Date Digest") with a registered key;
- * without a configured signing key, payments are refused rather than attempted.
+ * Starling Bank Public API v2. Sandbox mode talks to the developer sandbox (api-sandbox.starlingbank.com);
+ * production talks to the live API (api.starlingbank.com) with a personal access token for the
+ * platform's own account. Payments require Starling's request signing (RSA-SHA512 over
+ * "(request-target) Date Digest") with a key registered at Starling; without one, payments are refused.
  */
-export class StarlingSandboxProvider implements BankProvider {
-  readonly id = 'starling_sandbox';
-  readonly dataSource = 'sandbox_api' as const;
+export class StarlingProvider implements BankProvider {
+  readonly id: 'starling' | 'starling_sandbox';
+  readonly dataSource: 'live' | 'sandbox_api';
   readonly canInitiatePayments: boolean;
   private readonly fixedToken: string | null;
   private readonly base: string;
@@ -136,14 +136,19 @@ export class StarlingSandboxProvider implements BankProvider {
 
   constructor(opts: { token?: string; base?: string; fetchFn?: FetchFn } = {}) {
     if (config.offlineDemo && !opts.fetchFn) throw new UserError('Offline demo: Starling is not contacted. The data shown is a snapshot from the Starling developer sandbox; live syncing works in the hosted app.');
-    this.fixedToken = opts.token ?? config.starling.sandboxToken ?? null;
-    if (!this.fixedToken && !starlingConnection()) {
-      throw new UserError('Starling is not connected yet. Add the sandbox tokens under Admin → Banking → Starling connection.');
-    }
     this.base = opts.base ?? config.starling.apiBase;
-    if (!this.base.includes('sandbox')) throw new UserError('Only the Starling sandbox API is enabled at this stage');
+    const live = !this.base.includes('sandbox');
+    if (live && !config.isProduction) throw new UserError('The live Starling API is only used in production; this installation is a sandbox.');
+    if (!live && config.isProduction && !opts.fetchFn) throw new UserError('Production uses the live Starling API, not the developer sandbox.');
+    this.id = live ? 'starling' : 'starling_sandbox';
+    this.dataSource = live ? 'live' : 'sandbox_api';
+    this.fixedToken = opts.token ?? config.starling.sandboxToken ?? null;
+    const conn = starlingConnection();
+    if (!this.fixedToken && !conn) {
+      throw new UserError(`Starling is not connected yet. Add the ${live ? 'personal access token' : 'sandbox tokens'} under Admin → Banking → Starling.`);
+    }
     this.fetchFn = opts.fetchFn ?? fetch;
-    this.canInitiatePayments = Boolean(config.starling.signingKeyPath && config.starling.signingKeyUid);
+    this.canInitiatePayments = Boolean((config.starling.signingKeyPath && config.starling.signingKeyUid) || (conn?.signing_key_enc && conn.signing_key_uid));
   }
 
   /** Access token: env override, else the stored connection, refreshed automatically before it expires. */
@@ -203,23 +208,20 @@ export class StarlingSandboxProvider implements BankProvider {
   }
 
   private signedHeaders(token: string, method: string, path: string, body: string): Record<string, string> {
-    const key = readFileSync(config.starling.signingKeyPath!, 'utf8');
-    const date = new Date().toISOString();
-    const digest = createHash('sha512').update(body).digest('base64');
-    const toSign = `(request-target): ${method.toLowerCase()} ${path}\nDate: ${date}\nDigest: ${digest}`;
-    const signature = createSign('RSA-SHA512').update(toSign).sign(key, 'base64');
-    return {
-      Authorization: `Bearer ${token};Signature keyid="${config.starling.signingKeyUid}",algorithm="rsa-sha512",headers="(request-target) Date Digest",signature="${signature}"`,
-      Date: date,
-      Digest: digest,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    };
+    let key: string, keyUid: string;
+    if (config.starling.signingKeyPath && config.starling.signingKeyUid) {
+      key = readFileSync(config.starling.signingKeyPath, 'utf8'); keyUid = config.starling.signingKeyUid;
+    } else {
+      const c = starlingConnection();
+      if (!c?.signing_key_enc || !c.signing_key_uid) throw new UserError('No Starling signing key is registered.');
+      key = decrypt(c.signing_key_enc); keyUid = c.signing_key_uid;
+    }
+    return starlingSignedHeaders({ token, key, keyUid, method, path, body });
   }
 
   async submitPayment(account: BankAccountRow, p: PaymentInstruction) {
     if (!this.canInitiatePayments) {
-      throw new UserError('Starling payment signing keys are not configured. Make this payment in the Starling app and confirm it manually.');
+      throw new UserError('No Starling signing key is registered (Admin → Banking → Starling). Make this payment in the Starling app and confirm it manually.');
     }
     const path = `/api/v2/payments/local/account/${account.external_account_uid}/category/${account.external_category_uid}`;
     const body = JSON.stringify({
@@ -246,13 +248,57 @@ export class StarlingSandboxProvider implements BankProvider {
 
 // ---------------------------------------------------------------- Starling connection (tokens stored encrypted, server-side)
 
+/** Compatibility name used across the app and tests. */
+export const StarlingSandboxProvider = StarlingProvider;
+
+/** Starling request signature (Starling's HTTP signature scheme). Exported for tests. */
+export function starlingSignedHeaders(o: { token: string; key: string; keyUid: string; method: string; path: string; body: string; date?: string }): Record<string, string> {
+  const date = o.date ?? new Date().toISOString();
+  const digest = createHash('sha512').update(o.body).digest('base64');
+  const toSign = `(request-target): ${o.method.toLowerCase()} ${o.path}\nDate: ${date}\nDigest: ${digest}`;
+  const signature = createSign('RSA-SHA512').update(toSign).sign(o.key, 'base64');
+  return {
+    Authorization: `Bearer ${o.token};Signature keyid="${o.keyUid}",algorithm="rsa-sha512",headers="(request-target) Date Digest",signature="${signature}"`,
+    Date: date,
+    Digest: digest,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+}
+
 interface StarlingConnectionRow {
   id: number; access_token_enc: string | null; refresh_token_enc: string | null; expires_at: string | null;
   client_id_enc: string | null; client_secret_enc: string | null; status: string; last_error: string | null; created_at: string;
+  signing_key_enc: string | null; signing_public_pem: string | null; signing_key_uid: string | null;
+}
+
+/** 'starling' (live) in production, 'starling_sandbox' otherwise. Connections never cross between the two. */
+export function starlingMode(): 'starling' | 'starling_sandbox' {
+  return config.isProduction ? 'starling' : 'starling_sandbox';
 }
 
 export function starlingConnection(): StarlingConnectionRow | undefined {
-  return db().one<StarlingConnectionRow>("SELECT * FROM provider_connections WHERE provider = 'starling_sandbox' AND status = 'active' ORDER BY id DESC LIMIT 1");
+  return db().one<StarlingConnectionRow>("SELECT * FROM provider_connections WHERE provider = ? AND status = 'active' ORDER BY id DESC LIMIT 1", starlingMode());
+}
+
+/**
+ * Create the RSA key pair Starling uses to verify payment requests. The private key never leaves the
+ * server (stored encrypted); the public key is shown so the administrator can register it at Starling.
+ */
+export function generateStarlingSigningKey(): string {
+  const c = starlingConnection();
+  if (!c) throw new UserError('Connect Starling first.');
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+  db().run('UPDATE provider_connections SET signing_key_enc = ?, signing_public_pem = ?, signing_key_uid = NULL WHERE id = ?', encrypt(privateKey), publicKey, c.id);
+  return publicKey;
+}
+
+export function setStarlingSigningKeyUid(uid: string): void {
+  const c = starlingConnection();
+  if (!c?.signing_key_enc) throw new UserError('Generate a signing key first.');
+  const v = uid.trim();
+  if (!/^[0-9a-f-]{8,64}$/i.test(v)) throw new UserError('Paste the Key UID exactly as Starling shows it.');
+  db().run('UPDATE provider_connections SET signing_key_uid = ? WHERE id = ?', v, c.id);
 }
 
 /** Store (replace) the Starling sandbox connection. Values are encrypted at rest and never sent back to the browser. */
@@ -263,22 +309,27 @@ export function saveStarlingConnection(input: { accessToken?: string; refreshTok
   if (refresh && (!cid || !secret)) throw new UserError('Automatic refresh needs the application\'s client ID and client secret as well.');
   for (const v of [access, refresh, cid, secret]) if (v && (v.length > 4000 || /\s/.test(v))) throw new UserError('Tokens must be pasted exactly, with no spaces.');
   const d = db();
+  const mode = starlingMode();
+  const prev = starlingConnection(); // a registered signing key survives a token change
+  // Live personal access tokens do not expire daily; sandbox tokens last 24 hours.
+  const expires = !access ? new Date(0).toISOString() : new Date(Date.now() + (mode === 'starling' ? 3650 * 86400_000 : 23 * 3600_000)).toISOString();
   d.tx(() => {
-    d.run("UPDATE provider_connections SET status = 'replaced' WHERE provider = 'starling_sandbox' AND status = 'active'");
-    d.run(`INSERT INTO provider_connections (provider, label, access_token_enc, refresh_token_enc, expires_at, client_id_enc, client_secret_enc, status, created_at)
-      VALUES ('starling_sandbox', 'Starling developer sandbox', ?, ?, ?, ?, ?, 'active', ?)`,
-      access ? encrypt(access) : null, refresh ? encrypt(refresh) : null,
-      access ? new Date(Date.now() + 23 * 3600_000).toISOString() : new Date(0).toISOString(),
-      cid ? encrypt(cid) : null, secret ? encrypt(secret) : null, nowIso());
+    d.run("UPDATE provider_connections SET status = 'replaced' WHERE provider = ? AND status = 'active'", mode);
+    d.run(`INSERT INTO provider_connections (provider, label, access_token_enc, refresh_token_enc, expires_at, client_id_enc, client_secret_enc, status, created_at, signing_key_enc, signing_public_pem, signing_key_uid)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+      mode, mode === 'starling' ? 'Starling (live)' : 'Starling developer sandbox',
+      access ? encrypt(access) : null, refresh ? encrypt(refresh) : null, expires,
+      cid ? encrypt(cid) : null, secret ? encrypt(secret) : null, nowIso(),
+      prev?.signing_key_enc ?? null, prev?.signing_public_pem ?? null, prev?.signing_key_uid ?? null);
   });
 }
 
 export function disconnectStarling(): void {
-  db().run("UPDATE provider_connections SET status = 'disconnected' WHERE provider = 'starling_sandbox' AND status = 'active'");
+  db().run("UPDATE provider_connections SET status = 'disconnected' WHERE provider = ? AND status = 'active'", starlingMode());
 }
 
 function markStarlingError(msg: string | null): void {
-  db().run("UPDATE provider_connections SET last_error = ? WHERE provider = 'starling_sandbox' AND status = 'active'", msg);
+  db().run("UPDATE provider_connections SET last_error = ? WHERE provider = ? AND status = 'active'", msg, starlingMode());
 }
 
 let refreshing: Promise<string> | null = null;
@@ -423,12 +474,16 @@ export class OpenBankingProvider implements BankProvider {
 }
 
 export function providerFor(account: BankAccountRow): BankProvider {
-  if (config.offlineDemo && (account.provider === 'starling_sandbox' || account.provider === 'open_banking')) {
+  if (config.offlineDemo && (account.provider === 'starling_sandbox' || account.provider === 'starling' || account.provider === 'open_banking')) {
     throw new UserError('Offline demo: the Starling data here is a snapshot taken from the Starling developer sandbox. Live syncing works in the hosted app.');
   }
   switch (account.provider) {
     case 'simulated': return new SimulatedBankProvider();
-    case 'starling_sandbox': return new StarlingSandboxProvider();
+    case 'starling_sandbox':
+    case 'starling': {
+      if ((account.provider === 'starling') !== config.isProduction) throw new UserError(`${account.name} is a ${account.provider === 'starling' ? 'live' : 'sandbox'} Starling account and cannot be used in ${config.appEnv}.`);
+      return new StarlingProvider();
+    }
     case 'open_banking': return new OpenBankingProvider();
     case 'manual': return new ManualBankProvider();
     default: throw new Error(`Unknown provider ${account.provider}`);

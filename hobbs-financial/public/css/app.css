@@ -332,3 +332,5 @@ details.disclose[open] > summary { margin-bottom: 12px; }
 
 .amt-move { color: var(--muted); }
 @media (max-width: 560px) { .hide-sm { display: none; } .table td, .table th { padding: 8px 6px; } }
+.steps { margin: 8px 0 12px; padding-left: 20px; display: grid; gap: 10px; }
+.steps textarea { margin-top: 6px; font-size: 12px; line-height: 1.35; resize: vertical; }

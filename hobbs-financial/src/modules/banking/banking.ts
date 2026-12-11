@@ -13,7 +13,7 @@ import { providerFor, type BankAccountRow } from './providers.ts';
 // ---------------------------------------------------------------- Platform bank accounts
 
 export function createBankAccount(input: {
-  name: string; institution: string; provider: 'simulated' | 'starling_sandbox' | 'open_banking' | 'manual';
+  name: string; institution: string; provider: 'simulated' | 'starling_sandbox' | 'starling' | 'open_banking' | 'manual';
   externalAccountUid?: string; externalCategoryUid?: string; sortCode?: string; accountNumber?: string; annualYield?: string;
 }, actor: AuditActor): number {
   if (config.isProduction && input.provider === 'simulated') throw new UserError('Simulated bank accounts are not allowed in production');
@@ -316,7 +316,7 @@ export function reconciliationMessage(r: Reconciliation): string {
  */
 export async function syncApiAccounts(): Promise<{ account: string; imported?: number; matched?: number; error?: string }[]> {
   const out: { account: string; imported?: number; matched?: number; error?: string }[] = [];
-  for (const b of bankAccounts().filter((x) => (x.provider === 'starling_sandbox' || x.provider === 'open_banking') && x.status === 'active')) {
+  for (const b of bankAccounts().filter((x) => (x.provider === 'starling_sandbox' || x.provider === 'starling' || x.provider === 'open_banking') && x.status === 'active')) {
     try {
       const r = await importTransactions(b.id, null);
       out.push({ account: b.name, ...r });

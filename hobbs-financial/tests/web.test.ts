@@ -90,3 +90,27 @@ test('first-run setup creates the first admin only with the setup code, then clo
   await app.request('/setup', { method: 'POST', body: new URLSearchParams({ setup_code: 'test-setup-code-123', full_name: 'X', email: 'x@test.example', password: 'Long-Password-2026' }) });
   assert.equal(db().scalar('SELECT COUNT(*) FROM users'), 1);
 });
+
+test('wrong authenticator codes lock the account and end the session (no code guessing)', async () => {
+  freshDb();
+  const app = createApp();
+  const { go } = await signIn(app, 'm@test.example'); // enrols MFA, session active
+  await go('/logout', { method: 'POST', body: new URLSearchParams({ _csrf: db().one<any>('SELECT csrf_token FROM sessions ORDER BY created_at DESC').csrf_token }) });
+  let res = await go('/login', { method: 'POST', body: new URLSearchParams({ email: 'm@test.example', password: 'Password-1234' }) });
+  assert.equal(res.headers.get('location'), '/login/mfa');
+  const csrf = () => db().one<any>("SELECT csrf_token FROM sessions WHERE stage = 'mfa_pending' ORDER BY created_at DESC")?.csrf_token;
+  for (let i = 0; i < 5; i++) res = await go('/login/mfa', { method: 'POST', body: new URLSearchParams({ code: '000000', _csrf: csrf() ?? '' }) });
+  assert.ok(db().scalar<string>("SELECT locked_until FROM users WHERE email = 'm@test.example'"), 'account locked');
+  assert.equal(res.headers.get('location'), '/login', 'signed out');
+  assert.equal(db().scalar("SELECT COUNT(*) FROM sessions WHERE stage = 'mfa_pending'"), 0);
+});
+
+test('sign-in attempts are throttled per network address', async () => {
+  freshDb();
+  const app = createApp();
+  let last: Response | undefined;
+  for (let i = 0; i < 31; i++) last = await app.request('/login', { method: 'POST', headers: { 'cf-connecting-ip': '203.0.113.9' }, body: new URLSearchParams({ email: `x${i}@test.example`, password: 'nope' }) });
+  assert.equal(last!.status, 429);
+  const other = await app.request('/login', { method: 'POST', headers: { 'cf-connecting-ip': '198.51.100.7' }, body: new URLSearchParams({ email: 'y@test.example', password: 'nope' }) });
+  assert.notEqual(other.status, 429);
+});

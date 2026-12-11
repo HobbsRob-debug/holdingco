@@ -25,7 +25,7 @@ test('Starling sandbox provider maps balances and feed items; token stays server
   assert.ok(calls.every((c) => c.auth === 'Bearer sandbox-token'));
   assert.ok(calls[1].url.includes('/api/v2/feed/account/acc-uid/category/cat-uid/transactions-between'));
   // Without signing keys, payments are refused rather than attempted.
-  await assert.rejects(p.submitPayment(account, { idempotencyKey: 'k', amount: 100, reference: 'r', payee: { accountName: 'a', sortCode: '000000', accountNumber: '00000000' } }), /signing keys/);
+  await assert.rejects(p.submitPayment(account, { idempotencyKey: 'k', amount: 100, reference: 'r', payee: { accountName: 'a', sortCode: '000000', accountNumber: '00000000' } }), /signing key/);
   assert.throws(() => new StarlingSandboxProvider({ token: 't', base: 'https://api.starlingbank.com' }), /sandbox/);
 });
 
@@ -61,4 +61,34 @@ test('Starling connection stored encrypted and refreshed automatically when expi
   await p.listAccounts();
   assert.equal(refreshes, 2);
   assert.equal(auths.at(-1), 'Bearer access-2');
+});
+
+test('in-app Starling signing key: generated server-side, payment requests are signed and verifiable', async () => {
+  freshDb();
+  const { saveStarlingConnection, generateStarlingSigningKey, setStarlingSigningKeyUid, starlingConnection } = await import('../src/modules/banking/providers.ts');
+  const { createVerify, createHash } = await import('node:crypto');
+  saveStarlingConnection({ accessToken: 'tok-123' });
+  const pub = generateStarlingSigningKey();
+  assert.match(pub, /BEGIN PUBLIC KEY/);
+  assert.ok(!JSON.stringify(starlingConnection()).includes('PRIVATE KEY'), 'private key encrypted at rest');
+  assert.equal(new StarlingSandboxProvider({ base: 'https://api-sandbox.starlingbank.com', fetchFn: fetch }).canInitiatePayments, false, 'no key UID yet');
+  assert.throws(() => setStarlingSigningKeyUid('not a uid!'), /Key UID/);
+  setStarlingSigningKeyUid('7f2b0c1e-1111-2222-3333-444455556666');
+  // A new token keeps the registered key.
+  saveStarlingConnection({ accessToken: 'tok-456' });
+  let seen: any;
+  const fetchFn = (async (url: string, init: any) => { seen = { url, init }; return new Response(JSON.stringify({ paymentOrderUid: 'po-1' })); }) as unknown as typeof fetch;
+  const p = new StarlingSandboxProvider({ base: 'https://api-sandbox.starlingbank.com', fetchFn });
+  assert.equal(p.canInitiatePayments, true);
+  const r = await p.submitPayment(account, { idempotencyKey: 'idem-1', amount: 12345, reference: 'HFP9 Withdrawal', payee: { accountName: 'Jane Doe', sortCode: '608371', accountNumber: '12345678' } });
+  assert.deepEqual(r, { providerPaymentId: 'po-1', status: 'pending' });
+  const h = seen.init.headers, body = seen.init.body;
+  assert.equal(seen.init.method, 'PUT');
+  assert.equal(JSON.parse(body).externalIdentifier, 'idem-1');
+  assert.equal(h.Digest, createHash('sha512').update(body).digest('base64'));
+  const m = /^Bearer tok-456;Signature keyid="7f2b0c1e-1111-2222-3333-444455556666",algorithm="rsa-sha512",headers="\(request-target\) Date Digest",signature="([^"]+)"$/.exec(h.Authorization);
+  assert.ok(m, 'Authorization header in Starling signature format');
+  const path = new URL(seen.url).pathname;
+  const signed = `(request-target): put ${path}\nDate: ${h.Date}\nDigest: ${h.Digest}`;
+  assert.ok(createVerify('RSA-SHA512').update(signed).verify(pub, m![1], 'base64'), 'signature verifies with the public key given to Starling');
 });

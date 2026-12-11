@@ -19,7 +19,8 @@ export type AppEnv = { Variables: { user?: User; session?: Session; ip: string }
 
 export function clientIp(c: Context): string {
   // Behind a reverse proxy (Fly/Render) the platform sets X-Forwarded-For.
-  return (c.req.header('fly-client-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0] ?? 'local').trim();
+  // Behind Cloudflare Tunnel the app listens on 127.0.0.1 only, so CF-Connecting-IP is set by Cloudflare.
+  return (c.req.header('cf-connecting-ip') ?? c.req.header('fly-client-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0] ?? 'local').trim();
 }
 
 export function actorOf(c: Context<AppEnv>) {
@@ -134,10 +135,23 @@ export function requireRole(...roles: Role[]): MiddlewareHandler<AppEnv> {
 
 export function verifyUserTotp(user: User, code: string): boolean {
   if (!user.mfa_secret_enc) return false;
+  if (isLocked(user)) return false;
   const step = verifyTotp(decrypt(user.mfa_secret_enc), code, user.mfa_last_step);
-  if (step === null) return false;
-  db().run('UPDATE users SET mfa_last_step = ? WHERE id = ?', step, user.id); // a code can never be reused
+  if (step === null) {
+    // Wrong codes count towards the same lockout as wrong passwords, so codes cannot be guessed.
+    const fails = user.failed_logins + 1;
+    const lock = fails >= config.maxFailedLogins ? new Date(Date.now() + config.lockoutMinutes * 60_000).toISOString() : null;
+    db().run('UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?', lock ? 0 : fails, lock, user.id);
+    if (lock) audit({ id: user.id }, 'auth.mfa.locked', 'user', user.id);
+    return false;
+  }
+  db().run('UPDATE users SET mfa_last_step = ?, failed_logins = 0 WHERE id = ?', step, user.id); // a code can never be reused
   return true;
+}
+
+export function isLocked(user: User): boolean {
+  const fresh = getUser(user.id);
+  return Boolean(fresh?.locked_until && fresh.locked_until > new Date().toISOString());
 }
 
 export function beginMfaSetup(user: User): string {
@@ -178,6 +192,10 @@ export function requireStepUp(c: Context<AppEnv>, code: unknown): void {
   if (!config.requireMfa && !user.mfa_enabled) return;
   if (!verifyUserTotp(getUser(user.id)!, String(code ?? ''))) {
     audit(actorOf(c), 'auth.stepup.failed', 'user', user.id);
+    if (isLocked(user)) {
+      destroySession(c);
+      throw new UserError('Too many wrong authenticator codes. You have been signed out; try again later.', 429);
+    }
     throw new UserError('Authenticator code not accepted. Enter the current 6-digit code.', 403);
   }
   db().run('UPDATE sessions SET step_up_at = ? WHERE id = ?', new Date().toISOString(), c.get('session')!.id);

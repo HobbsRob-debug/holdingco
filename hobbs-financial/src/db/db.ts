@@ -63,10 +63,20 @@ export class Db {
     const applied = new Set(this.all<{ version: number }>('SELECT version FROM schema_migrations').map((r) => r.version));
     for (const m of migrations) {
       if (applied.has(m.version)) continue;
-      this.tx(() => {
-        this.raw.exec(m.sql);
-        this.run('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)', m.version, new Date().toISOString());
-      });
+      // Table rebuilds (SQLite's documented 12-step ALTER) need foreign keys off outside the transaction.
+      if (m.rebuild) this.raw.exec('PRAGMA foreign_keys = OFF');
+      try {
+        this.tx(() => {
+          this.raw.exec(m.sql);
+          if (m.rebuild) {
+            const bad = this.all('PRAGMA foreign_key_check');
+            if (bad.length) throw new Error(`Migration ${m.version} broke ${bad.length} foreign key reference(s)`);
+          }
+          this.run('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)', m.version, new Date().toISOString());
+        });
+      } finally {
+        if (m.rebuild) this.raw.exec('PRAGMA foreign_keys = ON');
+      }
     }
   }
 

@@ -73,11 +73,13 @@ export const config = {
   dayCountBasis: Number(env('DAY_COUNT_BASIS', '365')),
   backupDir: resolve(env('BACKUP_DIR', 'backups')!),
   backupRetention: Number(env('BACKUP_RETENTION', '30')),
+  /** Optional second location (e.g. an iCloud Drive or Dropbox folder). Copies there are fully encrypted. */
+  backupOffsiteDir: env('BACKUP_OFFSITE_DIR') ? resolve(env('BACKUP_OFFSITE_DIR')!) : undefined,
   backupIntervalHours: Number(env('BACKUP_INTERVAL_HOURS', '24')),
   starling: {
     // Server-side only. Never sent to the browser.
     sandboxToken: env('STARLING_SANDBOX_TOKEN'),
-    apiBase: env('STARLING_API_BASE', 'https://api-sandbox.starlingbank.com')!,
+    apiBase: env('STARLING_API_BASE', appEnv === 'production' ? 'https://api.starlingbank.com' : 'https://api-sandbox.starlingbank.com')!,
     signingKeyPath: env('STARLING_SIGNING_KEY_PATH'),
     signingKeyUid: env('STARLING_SIGNING_KEY_UID'),
   },

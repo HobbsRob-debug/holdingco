@@ -3,7 +3,7 @@ import QRCode from 'qrcode';
 import { html, raw } from '../html.ts';
 import { page, csrf, crest, flash } from '../layout.ts';
 import {
-  type AppEnv, attemptLogin, createSession, destroySession, verifyUserTotp, beginMfaSetup, pendingMfaSecret, completeMfaSetup, activate, actorOf,
+  type AppEnv, attemptLogin, createSession, destroySession, verifyUserTotp, isLocked, beginMfaSetup, pendingMfaSecret, completeMfaSetup, activate, actorOf,
 } from '../auth.ts';
 import { form } from '../util.ts';
 import { audit } from '../../modules/audit/audit.ts';
@@ -133,6 +133,11 @@ authRoutes.post('/login/mfa', async (c) => {
   const f = await form(c);
   if (!verifyUserTotp(getUser(user.id)!, f.code ?? '')) {
     audit(actorOf(c), 'auth.mfa.failed', 'user', user.id);
+    if (isLocked(user)) {
+      destroySession(c);
+      flash(c, 'err', 'Too many wrong codes. Try again later.');
+      return c.redirect('/login', 303);
+    }
     flash(c, 'err', 'That code was not accepted. Try the current code.');
     return c.redirect('/login/mfa', 303);
   }

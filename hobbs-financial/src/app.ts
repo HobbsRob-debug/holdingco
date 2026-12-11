@@ -4,7 +4,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { secureHeaders } from 'hono/secure-headers';
 import { html } from './web/html.ts';
 import { page, flash } from './web/layout.ts';
-import { type AppEnv, sessionMiddleware, csrfMiddleware } from './web/auth.ts';
+import { type AppEnv, sessionMiddleware, csrfMiddleware, clientIp } from './web/auth.ts';
 import { authRoutes } from './web/routes/auth.ts';
 import { memberRoutes } from './web/routes/member.ts';
 import { adminRoutes } from './web/routes/admin.ts';
@@ -37,6 +37,19 @@ export function createApp() {
   app.get('/manifest.webmanifest', (c) => c.body(manifest, 200, { 'Content-Type': 'application/manifest+json', 'Cache-Control': 'public, max-age=3600' }));
   app.get('/sw.js', serveStatic({ path: './public/sw.js' }));
   app.get('/healthz', (c) => c.json({ ok: true, env: config.appEnv }));
+
+  // Throttle sign-in endpoints per client address (on top of the per-account lockout).
+  const attempts = new Map<string, { n: number; reset: number }>();
+  app.use('*', async (c, next) => {
+    if (c.req.method === 'POST' && ['/login', '/login/mfa', '/setup'].includes(c.req.path)) {
+      const ip = clientIp(c), now = Date.now();
+      const a = attempts.get(ip);
+      if (!a || a.reset < now) attempts.set(ip, { n: 1, reset: now + 15 * 60_000 });
+      else if (++a.n > 30) return c.text('Too many sign-in attempts from your network. Wait 15 minutes and try again.', 429);
+      if (attempts.size > 10_000) for (const [k, v] of attempts) if (v.reset < now) attempts.delete(k);
+    }
+    await next();
+  });
 
   app.use('*', sessionMiddleware);
   app.use('*', async (c, next) => {

@@ -104,6 +104,34 @@ Enter the tokens in the app under *Admin → Banking → Connect Starling sandbo
 
 On iPhone, open the site in Safari, tap Share, then **Add to Home Screen** to install it as an app.
 
+## Go live on your Mac (production)
+
+This runs Hobbs Financial in **production mode**: no simulated data, live Starling, and the go-live gates enforced. It runs on your Mac as an always-on service at your own domain, through a named Cloudflare Tunnel, so no router ports are opened.
+
+**You need:**
+- Node.js LTS
+- a free Cloudflare account
+- a domain whose DNS is on Cloudflare. You can buy one there for about £8 a year.
+
+1. Download the ZIP from the `claude/hobbs-financial-platform-0xq7ph` branch, open Terminal in its `hobbs-financial` folder and run:
+   `bash scripts/go-live-mac.sh hobbs.yourdomain.co.uk`
+   A browser window opens once so you can authorise Cloudflare for your domain.
+2. Copy `DATA_ENCRYPTION_KEY` from `~/HobbsFinancial/production.env` into your password manager.
+3. Open `https://hobbs.yourdomain.co.uk`, enter the setup code it printed and create your admin login.
+4. **Starling.** Go to *Banking → Connect Starling* and paste a **personal access token**, created at developer.starlingbank.com → Personal Access, with the permissions listed on that page. Then click **Link & import** on the account.
+5. **Automatic payments.** On the same page, click *Create signing key*. Register the public key at Starling (Personal Access → Keys → RSA), then paste the Key UID back.
+6. **Gates.** Under *Compliance*, attest each gate with its evidence.
+7. Set `LIVE_PAYMENTS_ENABLED=true` in `~/HobbsFinancial/production.env`, then run the script again to restart.
+8. Add family members under *Members*.
+
+**Running it:**
+- The app, tunnel and keep-awake run as background services. They start when you log in and restart if they stop.
+- Keep the Mac plugged in and logged in. For a laptop, keep the lid open.
+- If iCloud Drive is on, nightly backups are also copied, fully encrypted, to *iCloud Drive → Hobbs Financial Backups*. Restore one with `scripts/restore-backup.ts`.
+- To update, download the new ZIP and run the same command again. Your data and settings are kept.
+
+**Optional extra protection.** In Cloudflare Zero Trust (free for up to 50 users), add an *Access* application for your hostname that only lets in your family's email addresses. Everyone then also has to verify their email before they can reach the sign-in page.
+
 ## Run it free on your own computer (Cloudflare Tunnel)
 
 Your computer runs the app, and Cloudflare's free quick tunnel gives it a secure `https://…trycloudflare.com` address that works from your phone anywhere. Your data stays on your computer in `hobbs-financial/data`.

@@ -3,7 +3,7 @@
  * interest accruals are stored as decimal TEXT and handled with decimal.js.
  * Ledger tables and the audit log are append-only (enforced by triggers).
  */
-export const migrations: { version: number; sql: string }[] = [
+export const migrations: { version: number; sql: string; rebuild?: boolean }[] = [
   {
     version: 1,
     sql: `
@@ -411,6 +411,39 @@ CREATE TABLE backups (
 ALTER TABLE provider_connections ADD COLUMN client_id_enc TEXT;
 ALTER TABLE provider_connections ADD COLUMN client_secret_enc TEXT;
 ALTER TABLE provider_connections ADD COLUMN last_error TEXT;
+`,
+  },
+  {
+    // Live Starling ('starling') alongside the developer sandbox; in-app request-signing keys for payments.
+    version: 3,
+    rebuild: true,
+    sql: `
+CREATE TABLE bank_accounts_v3 (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  institution TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK (provider IN ('simulated','starling_sandbox','starling','open_banking','manual')),
+  external_account_uid TEXT,
+  external_category_uid TEXT,
+  sort_code_enc TEXT,
+  account_number_enc TEXT,
+  last4 TEXT,
+  annual_yield TEXT NOT NULL DEFAULT '0',
+  ledger_account_id INTEGER NOT NULL REFERENCES ledger_accounts(id),
+  is_simulated INTEGER NOT NULL DEFAULT 0,
+  provider_balance INTEGER,
+  provider_balance_at TEXT,
+  last_synced_at TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL
+);
+INSERT INTO bank_accounts_v3 SELECT id, name, institution, provider, external_account_uid, external_category_uid, sort_code_enc, account_number_enc, last4,
+  annual_yield, ledger_account_id, is_simulated, provider_balance, provider_balance_at, last_synced_at, status, created_at FROM bank_accounts;
+DROP TABLE bank_accounts;
+ALTER TABLE bank_accounts_v3 RENAME TO bank_accounts;
+ALTER TABLE provider_connections ADD COLUMN signing_key_enc TEXT;
+ALTER TABLE provider_connections ADD COLUMN signing_public_pem TEXT;
+ALTER TABLE provider_connections ADD COLUMN signing_key_uid TEXT;
 `,
   },
 ];
