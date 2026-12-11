@@ -35,7 +35,7 @@ export function lineChart(series: LineSeries[], opts: { height?: number; title: 
   const W = 640, H = opts.height ?? 220, L = 56, R = 16, T = 14, B = 28;
   const fmt = opts.format ?? formatGBP;
   const all = series.flatMap((s) => s.points.map((p) => p.y));
-  if (!all.length) return html`<div class="chart-empty">No data yet</div>`;
+  if (!all.length || all.every((v) => v === 0)) return html`<div class="chart-empty">No data yet</div>`;
   const min = Math.min(0, ...all);
   const max = niceMax(Math.max(...all) * 1.05);
   const n = Math.max(...series.map((s) => s.points.length));
@@ -79,7 +79,7 @@ export function lineChart(series: LineSeries[], opts: { height?: number; title: 
 /** Column chart with a zero baseline; negative values drawn below it in red with a label. */
 export function columnChart(data: { x: string; y: number; tip?: string }[], opts: { title: string; height?: number; width?: number; format?: (v: number) => string }): Html {
   const W = opts.width ?? 640, H = opts.height ?? 220, L = 56, R = 12, T = 14, B = 28;
-  if (!data.length) return html`<div class="chart-empty">No data yet</div>`;
+  if (!data.length || data.every((d) => d.y === 0)) return html`<div class="chart-empty">No data yet</div>`;
   const fmt = opts.format ?? formatGBP;
   const maxV = niceMax(Math.max(0, ...data.map((d) => d.y)) * 1.1 || 1);
   const minV = Math.min(0, ...data.map((d) => d.y));

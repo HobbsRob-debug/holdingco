@@ -25,7 +25,8 @@ if (!process.argv.includes('--skip-db') || !existsSync(demoDb)) {
   for (const f of [dbPath, dbPath + '-wal', dbPath + '-shm', demoDb]) rmSync(f, { force: true });
   const env = { ...process.env, APP_ENV: 'sandbox', DATABASE_PATH: dbPath, DATA_ENCRYPTION_KEY: DEMO_KEY, DEMO_OUT: demoDb };
   const node = (args) => execFileSync(process.execPath, ['--no-warnings=ExperimentalWarning', ...args], { cwd: appDir, env, stdio: 'inherit' });
-  node(['scripts/seed-sandbox.ts', '--reset']);
+  // Default: Starling sandbox data only. --with-demo-family adds the fictional demo family and history.
+  if (process.argv.includes('--with-demo-family')) node(['scripts/seed-sandbox.ts', '--reset']);
   node([join(here, 'build-db.ts')]);
 }
 
@@ -85,7 +86,7 @@ const html = `<!DOCTYPE html>
 @media (max-width:700px){#hf-demo .note{display:none}}
 </style></head>
 <body class="area-public">
-<div id="hf-demo"><b class="tag">OFFLINE DEMO</b><span class="note">Runs entirely in this browser · fictional family data · Starling developer-sandbox transactions · no real money</span><span id="hf-code"></span><button type="button" id="hf-reset">Reset demo</button></div>
+<div id="hf-demo"><b class="tag">OFFLINE DEMO</b><span class="note">Runs entirely in this browser · Starling developer-sandbox data only · no real money</span><span id="hf-code"></span><button type="button" id="hf-reset">Reset demo</button></div>
 <div id="hf-root"><div class="auth"><div class="auth-card"><h1>Loading…</h1><p class="muted">Starting Hobbs Financial in your browser.</p></div></div></div>
 <div id="hf-busy" hidden></div><div id="hf-status" hidden></div>
 <script type="application/octet-stream" id="hf-wasm">${b64gz(wasm)}</script>

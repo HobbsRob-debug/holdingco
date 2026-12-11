@@ -8,11 +8,7 @@ const ORIGIN = 'https://demo.hobbs.local';
 const STORE_KEY = 'hobbs-demo-db-v1';
 const PASSWORD = 'Sandbox-Hobbs-2026';
 const DEMO_USERS = [
-  ['admin@hobbs.example', 'Master admin'],
-  ['auditor@hobbs.example', 'Auditor (read-only)'],
-  ['eleanor@hobbs.example', 'Eleanor (member)'],
-  ['james@hobbs.example', 'James (member)'],
-  ['sophie@hobbs.example', 'Sophie (member)'],
+  ['admin@hobbs.example', 'Sign in as admin (Rob)'],
 ];
 
 // ---------------------------------------------------------------- Request/Response that may carry cookies
