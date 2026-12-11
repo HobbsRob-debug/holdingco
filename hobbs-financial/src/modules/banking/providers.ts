@@ -135,6 +135,7 @@ export class StarlingSandboxProvider implements BankProvider {
   private readonly fetchFn: FetchFn;
 
   constructor(opts: { token?: string; base?: string; fetchFn?: FetchFn } = {}) {
+    if (config.offlineDemo && !opts.fetchFn) throw new UserError('Offline demo: Starling is not contacted. The data shown is a snapshot from the Starling developer sandbox; live syncing works in the hosted app.');
     this.fixedToken = opts.token ?? config.starling.sandboxToken ?? null;
     if (!this.fixedToken && !starlingConnection()) {
       throw new UserError('Starling is not connected yet. Add the sandbox tokens under Admin → Banking → Starling connection.');
@@ -411,6 +412,9 @@ export class OpenBankingProvider implements BankProvider {
 }
 
 export function providerFor(account: BankAccountRow): BankProvider {
+  if (config.offlineDemo && (account.provider === 'starling_sandbox' || account.provider === 'open_banking')) {
+    throw new UserError('Offline demo: the Starling data here is a snapshot taken from the Starling developer sandbox. Live syncing works in the hosted app.');
+  }
   switch (account.provider) {
     case 'simulated': return new SimulatedBankProvider();
     case 'starling_sandbox': return new StarlingSandboxProvider();

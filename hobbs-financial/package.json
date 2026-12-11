@@ -4,6 +4,7 @@
   "description": "Hobbs Financial — private family treasury & banking-style platform (sandbox-first)",
   "scripts": {
     "start": "node --no-warnings=ExperimentalWarning src/server.ts",
+    "demo": "cd demo && npm install && node build.mjs",
     "dev": "APP_ENV=sandbox node --no-warnings=ExperimentalWarning --watch src/server.ts",
     "seed": "APP_ENV=sandbox node --no-warnings=ExperimentalWarning scripts/seed-sandbox.ts",
     "backup": "node --no-warnings=ExperimentalWarning scripts/backup.ts",

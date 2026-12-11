@@ -66,6 +66,8 @@ export const config = {
   lockoutMinutes: 15,
   /** Hard kill-switch. Live payments also need every compliance gate attested. */
   livePaymentsEnabled: bool('LIVE_PAYMENTS_ENABLED', false),
+  /** Set only by the offline browser demo build: bank APIs are not called. */
+  offlineDemo: bool('HF_OFFLINE_DEMO', false),
   /** One-time code that lets the very first administrator be created on an empty database (/setup). */
   get setupToken(): string | undefined { return env('SETUP_TOKEN'); },
   dayCountBasis: Number(env('DAY_COUNT_BASIS', '365')),
