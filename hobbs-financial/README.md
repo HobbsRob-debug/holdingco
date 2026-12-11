@@ -104,6 +104,19 @@ Enter the tokens in the app under *Admin → Banking → Connect Starling sandbo
 
 On iPhone, open the site in Safari, tap Share, then **Add to Home Screen** to install it as an app.
 
+## Run it free on your own computer (Cloudflare Tunnel)
+
+Your computer runs the app, and Cloudflare's free quick tunnel gives it a secure `https://…trycloudflare.com` address that works from your phone anywhere. Your data stays on your computer in `hobbs-financial/data`.
+
+1. Install **Node.js LTS** from nodejs.org.
+2. Download this repository's ZIP from GitHub, from the `claude/hobbs-financial-platform-0xq7ph` branch, and unzip it.
+3. Start the app:
+   - **Mac:** open Terminal, type `cd ` (with a space), drag the `hobbs-financial` folder into the window, press Enter. Then run `bash scripts/start-tunnel.sh`.
+   - **Windows:** right-click `hobbs-financial\scripts\start-tunnel.ps1` and choose **Run with PowerShell**.
+4. The script installs what it needs, downloading cloudflared the first time. It then prints the web address and a **setup code**. Open the address, enter the code and create your admin login.
+
+Leave the window open: closing it, or the computer sleeping or switching off, takes the site offline. The address changes each time you start it. For a permanent address, use a named Cloudflare tunnel with your own domain.
+
 ## Low-cost hosting alternatives
 
 The app is one Node process with one SQLite file, so it needs no database server.

@@ -4,3 +4,4 @@ backups/
 .env
 *.db
 *.db-*
+bin/
