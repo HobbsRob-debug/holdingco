@@ -9,9 +9,8 @@ const ORIGIN = 'https://demo.hobbs.local';
 // Saves are tied to the data this file was built with, so a newer file never loads an older file's save.
 const STORE_KEY = 'hobbs-demo-db-' + __HF_DATA_ID__;
 const PASSWORD = 'Sandbox-Hobbs-2026';
-const DEMO_USERS = [
-  ['admin@hobbs.example', 'Sign in as admin (Rob)'],
-];
+/* global __HF_LOGINS__ */
+const DEMO_USERS = __HF_LOGINS__; // [email, label] for every login in the demo database
 
 // ---------------------------------------------------------------- Request/Response that may carry cookies
 // Browsers strip Cookie/Set-Cookie from scripted Request/Response objects; the app runs in-page, so keep them.

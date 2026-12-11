@@ -4,7 +4,7 @@ import { addDays, nowIso, today } from '../../lib/dates.ts';
 import { encrypt } from '../../lib/crypto.ts';
 import { UserError } from '../../lib/errors.ts';
 import { formatGBP } from '../../lib/money.ts';
-import { ensureAccount, naturalBalance, platformAccount, postEntry } from '../../ledger/ledger.ts';
+import { ensureAccount, memberAccount, naturalBalance, platformAccount, postEntry } from '../../ledger/ledger.ts';
 import { audit, type AuditActor } from '../audit/audit.ts';
 import { notifyAdmins } from '../notifications/notifications.ts';
 import { recordDeposit, validateUkBankDetails } from '../members/members.ts';
@@ -225,7 +225,16 @@ actor: AuditActor): void {
     let userId: number | null = null;
     switch (allocation.type) {
       case 'member':
-        if (t.direction !== 'in') throw new UserError('Only incoming payments can be allocated to a member deposit');
+        if (t.direction === 'out') {
+          // Money the member paid out of their own available balance (already left the bank).
+          const avail = naturalBalance(memberAccount(allocation.userId, 'available'));
+          if (avail < t.amount) throw new UserError(`The member's available balance (${formatGBP(avail)}) does not cover this payment of ${formatGBP(t.amount)}.`);
+          entryId = postEntry({ date: t.txn_date, description: `Payment out – ${t.counterparty ?? 'bank transfer'}${t.reference ? ` (${t.reference})` : ''}`, kind: 'member_payment_out',
+            idempotencyKey: `banktxn:${t.id}`, createdBy: actor.id, dataSource: ds,
+            postings: [{ account: b.ledger_account_id, amount: signed }, { account: memberAccount(allocation.userId, 'available'), amount: t.amount }] });
+          userId = allocation.userId;
+          break;
+        }
         entryId = recordDeposit({ userId: allocation.userId, amount: t.amount, bucket: allocation.bucket, bankLedgerAccountId: b.ledger_account_id,
           date: t.txn_date, description: `Deposit – ${t.counterparty ?? 'bank transfer'}`, reference: t.reference, idempotencyKey: `banktxn:${t.id}`, createdBy: actor.id, dataSource: ds });
         userId = allocation.userId;

@@ -4,7 +4,7 @@
 // from the Starling developer sandbox into the demo database.
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, copyFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
@@ -23,14 +23,22 @@ const dbPath = join(BUILD, 'seed.db');
 const demoDb = join(BUILD, 'demo.db');
 
 if (!process.argv.includes('--skip-db') || !existsSync(demoDb)) {
-  for (const f of [dbPath, dbPath + '-wal', dbPath + '-shm', demoDb]) rmSync(f, { force: true });
+  for (const f of [dbPath, dbPath + '-wal', dbPath + '-shm']) rmSync(f, { force: true });
+  // --add-starling: keep the customers already captured and add the one the current token belongs to.
+  if (process.argv.includes('--add-starling') && existsSync(demoDb)) copyFileSync(demoDb, dbPath);
+  rmSync(demoDb, { force: true });
   const env = { ...process.env, APP_ENV: 'sandbox', DATABASE_PATH: dbPath, DATA_ENCRYPTION_KEY: DEMO_KEY, DEMO_OUT: demoDb };
   const node = (args) => execFileSync(process.execPath, ['--no-warnings=ExperimentalWarning', ...args], { cwd: appDir, env, stdio: 'inherit' });
   // Default: Starling sandbox data only. --with-demo-family adds the fictional demo family and history.
-  if (process.argv.includes('--with-demo-family')) node(['scripts/seed-sandbox.ts', '--reset']);
+  if (process.argv.includes('--with-demo-family') && !process.argv.includes('--add-starling')) node(['scripts/seed-sandbox.ts', '--reset']);
   node([join(here, 'build-db.ts')]);
 }
 
+const { DatabaseSync } = await import('node:sqlite');
+const ddb = new DatabaseSync(demoDb, { readOnly: true });
+const logins = ddb.prepare("SELECT email, full_name, role FROM users WHERE status = 'active' ORDER BY role = 'member', id").all()
+  .map((u) => [u.email, u.role === 'admin' ? `Admin (${u.full_name.split(' ')[0]})` : u.role === 'auditor' ? 'Auditor' : `${u.full_name} (member)`]);
+ddb.close();
 const dataId = createHash('sha256').update(readFileSync(demoDb)).digest('hex').slice(0, 16);
 const result = await build({
   entryPoints: [join(here, 'entry.js')],
@@ -50,6 +58,7 @@ const result = await build({
   },
   define: {
     __HF_DATA_ID__: JSON.stringify(dataId),
+    __HF_LOGINS__: JSON.stringify(logins),
     __HF_ENV__: JSON.stringify({ APP_ENV: 'sandbox', DATA_ENCRYPTION_KEY: DEMO_KEY, DATABASE_PATH: 'offline-demo', HF_OFFLINE_DEMO: '1', COOKIE_SECURE: 'false', REQUIRE_MFA: 'true' }),
   },
   nodePaths: [join(here, 'node_modules'), join(appDir, 'node_modules')],

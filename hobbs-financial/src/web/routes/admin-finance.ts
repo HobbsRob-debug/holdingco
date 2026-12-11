@@ -302,7 +302,8 @@ financeRoutes.get('/banking', (c) => {
       ${unmatched.map((t) => html`<tr><td>${formatDate(t.txn_date)}</td><td>${t.bank_name}</td><td>${t.counterparty ?? ''}<small class="block mono">${t.reference ?? ''}</small></td>
         <td class="num ${t.direction === 'out' ? 'neg' : 'pos'}">${t.direction === 'out' ? '−' : '+'}${formatGBP(t.amount)}</td>
         <td><form method="post" action="/admin/banking/txn/${t.id}/allocate" class="inline">${csrf(c)}<select name="allocation" aria-label="Allocation">
-          ${t.direction === 'in' ? members.map((m) => html`<option value="member:${m.id}:available">${m.full_name} → available</option><option value="member:${m.id}:savings">${m.full_name} → savings</option>`) : ''}
+          ${t.direction === 'in' ? members.map((m) => html`<option value="member:${m.id}:available">${m.full_name} → available</option><option value="member:${m.id}:savings">${m.full_name} → savings</option>`)
+            : members.map((m) => html`<option value="member:${m.id}:available">Paid by ${m.full_name} (from available)</option>`)}
           <option value="owner_capital">Owner's capital</option><option value="operating_expense">Operating expense</option><option value="investment_income">Investment income</option><option value="ignore">Ignore (not ours)</option></select>
           <button class="btn small">Allocate</button></form></td></tr>`)}</tbody></table></div>` : empty('Everything is matched'))}
     <div class="grid-2">

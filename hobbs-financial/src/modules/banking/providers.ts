@@ -161,6 +161,17 @@ export class StarlingSandboxProvider implements BankProvider {
     return (await res.json()) as T;
   }
 
+  /** The sandbox customer who holds the accounts (name only; used to set them up as a member). */
+  async accountHolder(): Promise<{ uid: string; type: string; name: string; firstName?: string; lastName?: string }> {
+    const h = await this.get<{ accountHolderUid: string; accountHolderType: string }>('/api/v2/account-holder');
+    const n = await this.get<{ accountHolderName: string }>('/api/v2/account-holder/name');
+    let first: string | undefined, last: string | undefined;
+    if (h.accountHolderType === 'INDIVIDUAL') {
+      try { const i = await this.get<{ firstName: string; lastName: string }>('/api/v2/account-holder/individual'); first = i.firstName; last = i.lastName; } catch { /* name is enough */ }
+    }
+    return { uid: h.accountHolderUid, type: h.accountHolderType, name: n.accountHolderName, firstName: first, lastName: last };
+  }
+
   /** Discover accounts so an admin can link one. */
   async listAccounts(): Promise<{ accountUid: string; defaultCategory: string; name: string; currency: string }[]> {
     const r = await this.get<{ accounts: any[] }>('/api/v2/accounts');

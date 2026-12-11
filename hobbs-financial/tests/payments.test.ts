@@ -105,3 +105,16 @@ test('unmatched receipts wait for manual allocation and duplicates are never re-
   assert.equal(rec.difference, 250_00);
   assert.equal(rec.explained, true);
 });
+
+test('outgoing bank payment can be allocated to the member who made it (from available only)', async () => {
+  const ctx = await funded();
+  const { allocateTransaction } = await import('../src/modules/banking/banking.ts');
+  const add = (amount: number, ext: string) => db().run(
+    "INSERT INTO bank_transactions (bank_account_id, external_id, direction, amount, counterparty, reference, txn_date, category, status, is_simulated, imported_at) VALUES (?,?,?,?,?,?,?,?, 'unmatched', 1, ?)",
+    ctx.bank, ext, 'out', amount, 'Shop', 'card', '2026-01-02', 'Shopping', new Date().toISOString()).lastId;
+  const before = memberPosition(ctx.memberId).available;
+  allocateTransaction(add(30_00, 'o1'), { type: 'member', userId: ctx.memberId, bucket: 'available' }, ctx.admin);
+  assert.equal(memberPosition(ctx.memberId).available, before - 30_00);
+  assert.throws(() => allocateTransaction(add(before, 'o2'), { type: 'member', userId: ctx.memberId, bucket: 'available' }, ctx.admin), /does not cover/);
+  const tb = trialBalance(); assert.equal(tb.debits, tb.credits);
+});
