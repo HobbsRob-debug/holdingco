@@ -1,0 +1,23 @@
+name: Hobbs Financial CI
+on:
+  push:
+    paths: ['hobbs-financial/**', '.github/workflows/hobbs-financial.yml']
+  pull_request:
+    paths: ['hobbs-financial/**']
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hobbs-financial
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: hobbs-financial/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high

@@ -1,0 +1,34 @@
+{
+  "name": "hobbs-financial",
+  "version": "1.0.0",
+  "description": "Hobbs Financial — private family treasury & banking-style platform (sandbox-first)",
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning src/server.ts",
+    "dev": "APP_ENV=sandbox node --no-warnings=ExperimentalWarning --watch src/server.ts",
+    "seed": "APP_ENV=sandbox node --no-warnings=ExperimentalWarning scripts/seed-sandbox.ts",
+    "backup": "node --no-warnings=ExperimentalWarning scripts/backup.ts",
+    "test": "node --no-warnings=ExperimentalWarning --test tests/*.test.ts",
+    "typecheck": "tsc -p ."
+  },
+  "keywords": [],
+  "author": "",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@fontsource/cormorant-garamond": "^5.3.1",
+    "@fontsource/inter": "^5.3.1",
+    "@hono/node-server": "^2.1.11",
+    "decimal.js": "^10.6.0",
+    "hono": "^5.0.1",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
+    "typescript": "^7.0.2"
+  },
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.18"
+  }
+}

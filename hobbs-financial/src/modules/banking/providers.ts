@@ -1,0 +1,337 @@
+import { createHash, createSign, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { db } from '../../db/db.ts';
+import { config } from '../../config.ts';
+import { nowIso, today } from '../../lib/dates.ts';
+import { decrypt } from '../../lib/crypto.ts';
+import { UserError } from '../../lib/errors.ts';
+import { D } from '../../lib/money.ts';
+
+/**
+ * Bank provider abstraction. Every provider implements the same interface so that
+ * Starling, an Open Banking aggregator, or a future white-label bank can be swapped in.
+ * Credentials live only on the server (env vars / encrypted DB fields).
+ */
+
+export interface ProviderTransaction {
+  externalId: string;
+  direction: 'in' | 'out';
+  amount: number; // pence, positive
+  counterparty: string | null;
+  reference: string | null;
+  date: string;
+}
+
+export interface PaymentInstruction {
+  idempotencyKey: string; // sent to the bank so retries never create a second payment
+  amount: number;
+  reference: string;
+  payee: { accountName: string; sortCode: string; accountNumber: string };
+}
+
+export type ProviderPaymentStatus = 'pending' | 'settled' | 'failed';
+
+export interface BankProvider {
+  readonly id: string;
+  readonly dataSource: 'simulated' | 'sandbox_api' | 'live';
+  /** Whether this provider can initiate payments itself (otherwise: manual, made in the bank's own app). */
+  readonly canInitiatePayments: boolean;
+  getBalance(account: BankAccountRow): Promise<number>;
+  getTransactions(account: BankAccountRow, since: string): Promise<ProviderTransaction[]>;
+  submitPayment(account: BankAccountRow, p: PaymentInstruction): Promise<{ providerPaymentId: string; status: ProviderPaymentStatus; failureReason?: string }>;
+  getPaymentStatus(account: BankAccountRow, providerPaymentId: string): Promise<{ status: ProviderPaymentStatus; failureReason?: string }>;
+}
+
+export interface BankAccountRow {
+  id: number; name: string; institution: string; provider: string; external_account_uid: string | null;
+  external_category_uid: string | null; ledger_account_id: number; is_simulated: number; annual_yield: string;
+  provider_balance: number | null; provider_balance_at: string | null; last_synced_at: string | null; last4: string | null; status: string;
+}
+
+// ---------------------------------------------------------------- Simulated (sandbox only)
+
+export class SimulatedBankProvider implements BankProvider {
+  readonly id = 'simulated';
+  readonly dataSource = 'simulated' as const;
+  readonly canInitiatePayments = true;
+
+  constructor() {
+    if (config.isProduction) throw new Error('The simulated bank cannot be used in production');
+  }
+
+  async getBalance(account: BankAccountRow): Promise<number> {
+    const d = db();
+    const feed = d.scalar<number>("SELECT COALESCE(SUM(CASE WHEN direction = 'in' THEN amount ELSE -amount END),0) FROM sim_bank_feed WHERE bank_account_id = ?", account.id) ?? 0;
+    return feed;
+  }
+
+  async getTransactions(account: BankAccountRow, since: string): Promise<ProviderTransaction[]> {
+    return db().all<any>('SELECT * FROM sim_bank_feed WHERE bank_account_id = ? AND txn_date >= ? ORDER BY txn_date, id', account.id, since)
+      .map((r) => ({ externalId: r.external_id, direction: r.direction, amount: r.amount, counterparty: r.counterparty, reference: r.reference, date: r.txn_date }));
+  }
+
+  async submitPayment(account: BankAccountRow, p: PaymentInstruction) {
+    const d = db();
+    const existing = d.one<any>('SELECT * FROM sim_payments WHERE external_id = ?', p.idempotencyKey);
+    if (existing) return { providerPaymentId: `SIM-${existing.id}`, status: existing.status as ProviderPaymentStatus, failureReason: existing.fail_reason ?? undefined };
+    // Deterministic failure hook for testing failed-payment handling.
+    const fail = /FAIL/i.test(p.reference) ? 'Simulated bank rejection (reference contained FAIL)' : null;
+    const id = d.run('INSERT INTO sim_payments (external_id, bank_account_id, amount, reference, status, fail_reason, created_at) VALUES (?,?,?,?,?,?,?)',
+      p.idempotencyKey, account.id, p.amount, p.reference, fail ? 'failed' : 'pending', fail, nowIso()).lastId;
+    return { providerPaymentId: `SIM-${id}`, status: (fail ? 'failed' : 'pending') as ProviderPaymentStatus, failureReason: fail ?? undefined };
+  }
+
+  async getPaymentStatus(account: BankAccountRow, providerPaymentId: string) {
+    const d = db();
+    const id = Number(providerPaymentId.replace('SIM-', ''));
+    const row = d.one<any>('SELECT * FROM sim_payments WHERE id = ?', id);
+    if (!row) return { status: 'failed' as const, failureReason: 'Unknown payment' };
+    if (row.status === 'pending') {
+      // Simulated settlement: the payment leaves the bank account and appears in the feed.
+      d.tx(() => {
+        d.run("UPDATE sim_payments SET status = 'settled' WHERE id = ?", id);
+        d.run('INSERT OR IGNORE INTO sim_bank_feed (bank_account_id, external_id, direction, amount, counterparty, reference, txn_date) VALUES (?,?,?,?,?,?,?)',
+          row.bank_account_id, `SIMPAY-${id}`, 'out', row.amount, 'Outgoing payment', row.reference, today());
+      });
+      return { status: 'settled' as const };
+    }
+    return { status: row.status as ProviderPaymentStatus, failureReason: row.fail_reason ?? undefined };
+  }
+}
+
+/** Sandbox helper: put a transaction onto the simulated bank feed (as if it arrived at the bank). */
+export function simulateIncoming(bankAccountId: number, amount: number, counterparty: string, reference: string, date = today()): string {
+  if (config.isProduction) throw new UserError('Not available in production');
+  const ext = `SIM-${randomUUID()}`;
+  db().run('INSERT INTO sim_bank_feed (bank_account_id, external_id, direction, amount, counterparty, reference, txn_date) VALUES (?,?,?,?,?,?,?)',
+    bankAccountId, ext, 'in', amount, counterparty, reference, date);
+  return ext;
+}
+
+export function simulateOutgoing(bankAccountId: number, amount: number, counterparty: string, reference: string, date = today()): string {
+  if (config.isProduction) throw new UserError('Not available in production');
+  const ext = `SIM-${randomUUID()}`;
+  db().run('INSERT INTO sim_bank_feed (bank_account_id, external_id, direction, amount, counterparty, reference, txn_date) VALUES (?,?,?,?,?,?,?)',
+    bankAccountId, ext, 'out', amount, counterparty, reference, date);
+  return ext;
+}
+
+// ---------------------------------------------------------------- Starling Bank (developer sandbox)
+
+type FetchFn = typeof fetch;
+
+/**
+ * Starling Bank Public API v2 against the developer sandbox (api-sandbox.starlingbank.com).
+ * Read endpoints use the sandbox access token. Payments require Starling's request
+ * signing (RSA-SHA512 over "(request-target) Date Digest") with a registered key;
+ * without a configured signing key, payments are refused rather than attempted.
+ */
+export class StarlingSandboxProvider implements BankProvider {
+  readonly id = 'starling_sandbox';
+  readonly dataSource = 'sandbox_api' as const;
+  readonly canInitiatePayments: boolean;
+  private readonly token: string;
+  private readonly base: string;
+  private readonly fetchFn: FetchFn;
+
+  constructor(opts: { token?: string; base?: string; fetchFn?: FetchFn } = {}) {
+    const token = opts.token ?? config.starling.sandboxToken;
+    if (!token) throw new UserError('STARLING_SANDBOX_TOKEN is not configured on the server');
+    this.token = token;
+    this.base = opts.base ?? config.starling.apiBase;
+    if (!this.base.includes('sandbox')) throw new UserError('Only the Starling sandbox API is enabled at this stage');
+    this.fetchFn = opts.fetchFn ?? fetch;
+    this.canInitiatePayments = Boolean(config.starling.signingKeyPath && config.starling.signingKeyUid);
+  }
+
+  private async get<T>(path: string): Promise<T> {
+    const res = await this.fetchFn(this.base + path, { headers: { Authorization: `Bearer ${this.token}`, Accept: 'application/json' } });
+    if (!res.ok) throw new UserError(`Starling API ${res.status} on ${path.split('?')[0]}`, 502);
+    return (await res.json()) as T;
+  }
+
+  /** Discover accounts so an admin can link one. */
+  async listAccounts(): Promise<{ accountUid: string; defaultCategory: string; name: string; currency: string }[]> {
+    const r = await this.get<{ accounts: any[] }>('/api/v2/accounts');
+    return r.accounts.map((a) => ({ accountUid: a.accountUid, defaultCategory: a.defaultCategory, name: a.name, currency: a.currency }));
+  }
+
+  async getBalance(account: BankAccountRow): Promise<number> {
+    const r = await this.get<any>(`/api/v2/accounts/${account.external_account_uid}/balance`);
+    return r.effectiveBalance.minorUnits as number;
+  }
+
+  async getTransactions(account: BankAccountRow, since: string): Promise<ProviderTransaction[]> {
+    const qs = new URLSearchParams({
+      minTransactionTimestamp: `${since}T00:00:00.000Z`,
+      maxTransactionTimestamp: new Date().toISOString(),
+    });
+    const r = await this.get<{ feedItems: any[] }>(
+      `/api/v2/feed/account/${account.external_account_uid}/category/${account.external_category_uid}/transactions-between?${qs}`);
+    return r.feedItems
+      .filter((f) => f.status !== 'DECLINED' && f.status !== 'REVERSED')
+      .map((f) => ({
+        externalId: f.feedItemUid,
+        direction: f.direction === 'IN' ? 'in' : 'out',
+        amount: f.amount.minorUnits,
+        counterparty: f.counterPartyName ?? null,
+        reference: f.reference ?? null,
+        date: String(f.transactionTime).slice(0, 10),
+      }));
+  }
+
+  private signedHeaders(method: string, path: string, body: string): Record<string, string> {
+    const key = readFileSync(config.starling.signingKeyPath!, 'utf8');
+    const date = new Date().toISOString();
+    const digest = createHash('sha512').update(body).digest('base64');
+    const toSign = `(request-target): ${method.toLowerCase()} ${path}\nDate: ${date}\nDigest: ${digest}`;
+    const signature = createSign('RSA-SHA512').update(toSign).sign(key, 'base64');
+    return {
+      Authorization: `Bearer ${this.token};Signature keyid="${config.starling.signingKeyUid}",algorithm="rsa-sha512",headers="(request-target) Date Digest",signature="${signature}"`,
+      Date: date,
+      Digest: digest,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+  }
+
+  async submitPayment(account: BankAccountRow, p: PaymentInstruction) {
+    if (!this.canInitiatePayments) {
+      throw new UserError('Starling payment signing keys are not configured. Make this payment in the Starling app and confirm it manually.');
+    }
+    const path = `/api/v2/payments/local/account/${account.external_account_uid}/category/${account.external_category_uid}`;
+    const body = JSON.stringify({
+      externalIdentifier: p.idempotencyKey,
+      paymentRecipient: { payeeName: p.payee.accountName, payeeType: 'INDIVIDUAL', countryCode: 'GB', accountIdentifier: p.payee.accountNumber, bankIdentifier: p.payee.sortCode, bankIdentifierType: 'SORT_CODE' },
+      reference: p.reference.slice(0, 18),
+      amount: { currency: 'GBP', minorUnits: p.amount },
+    });
+    const res = await this.fetchFn(this.base + path, { method: 'PUT', headers: this.signedHeaders('PUT', path, body), body });
+    if (!res.ok) return { providerPaymentId: '', status: 'failed' as const, failureReason: `Starling rejected the payment (HTTP ${res.status})` };
+    const r = (await res.json()) as any;
+    return { providerPaymentId: r.paymentOrderUid, status: 'pending' as const };
+  }
+
+  async getPaymentStatus(_account: BankAccountRow, providerPaymentId: string) {
+    const r = await this.get<any>(`/api/v2/payments/local/payment-order/${providerPaymentId}/payments`);
+    const latest = r.payments?.[0];
+    if (!latest) return { status: 'pending' as const };
+    if (latest.status === 'ACCEPTED' || latest.status === 'SETTLED') return { status: 'settled' as const };
+    if (['REJECTED', 'RETURNED', 'FAILED'].includes(latest.status)) return { status: 'failed' as const, failureReason: `Starling status ${latest.status}` };
+    return { status: 'pending' as const };
+  }
+}
+
+// ---------------------------------------------------------------- Manual (pay in your bank's own app)
+
+/**
+ * Lowest-cost real-world option: the platform prepares the payment instruction, the
+ * administrator makes it in their own banking app (which applies the bank's own strong
+ * customer authentication), then confirms here. Reconciliation later matches the
+ * outgoing transaction from the imported statement.
+ */
+export class ManualBankProvider implements BankProvider {
+  readonly id = 'manual';
+  readonly dataSource = config.isSandbox ? ('simulated' as const) : ('live' as const);
+  readonly canInitiatePayments = false;
+  async getBalance(account: BankAccountRow): Promise<number> {
+    return account.provider_balance ?? 0;
+  }
+  async getTransactions(): Promise<ProviderTransaction[]> {
+    return [];
+  }
+  async submitPayment(_a: BankAccountRow, p: PaymentInstruction) {
+    return { providerPaymentId: `MANUAL-${p.idempotencyKey.slice(0, 12)}`, status: 'pending' as const };
+  }
+  async getPaymentStatus() {
+    return { status: 'pending' as const };
+  }
+}
+
+// ---------------------------------------------------------------- Open Banking (AIS) via an authorised provider
+
+/**
+ * Read-only account information through an FCA-authorised Open Banking provider
+ * (TrueLayer-compatible endpoints). Consent is given by the account holder at their
+ * own bank; tokens are stored encrypted and refreshed server-side.
+ */
+export class OpenBankingProvider implements BankProvider {
+  readonly id = 'open_banking';
+  readonly dataSource = config.openBanking.apiBase.includes('sandbox') ? ('sandbox_api' as const) : ('live' as const);
+  readonly canInitiatePayments = false;
+  private readonly fetchFn: FetchFn;
+  constructor(fetchFn: FetchFn = fetch) {
+    this.fetchFn = fetchFn;
+  }
+
+  static authLink(state: string): string {
+    if (!config.openBanking.clientId) throw new UserError('Open Banking provider is not configured (OPEN_BANKING_CLIENT_ID)');
+    const qs = new URLSearchParams({
+      response_type: 'code', client_id: config.openBanking.clientId, redirect_uri: config.openBanking.redirectUri,
+      scope: 'info accounts balance cards transactions offline_access', providers: 'uk-ob-all uk-oauth-all', state,
+    });
+    return `${config.openBanking.authBase}/?${qs}`;
+  }
+
+  async exchangeCode(code: string): Promise<{ access_token: string; refresh_token: string; expires_in: number }> {
+    const res = await this.fetchFn(`${config.openBanking.authBase}/connect/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', client_id: config.openBanking.clientId!, client_secret: config.openBanking.clientSecret!, redirect_uri: config.openBanking.redirectUri, code }),
+    });
+    if (!res.ok) throw new UserError(`Open Banking token exchange failed (${res.status})`, 502);
+    return (await res.json()) as any;
+  }
+
+  private token(): string {
+    const c = db().one<any>("SELECT * FROM provider_connections WHERE provider = 'open_banking' AND status = 'active' ORDER BY id DESC LIMIT 1");
+    if (!c?.access_token_enc) throw new UserError('No active Open Banking connection');
+    return decrypt(c.access_token_enc);
+  }
+
+  private async get(path: string): Promise<any> {
+    const res = await this.fetchFn(config.openBanking.apiBase + path, { headers: { Authorization: `Bearer ${this.token()}` } });
+    if (!res.ok) throw new UserError(`Open Banking API ${res.status}`, 502);
+    return res.json();
+  }
+
+  async getBalance(account: BankAccountRow): Promise<number> {
+    const r = await this.get(`/data/v1/accounts/${account.external_account_uid}/balance`);
+    return new D(r.results[0].current).times(100).toNumber();
+  }
+
+  async getTransactions(account: BankAccountRow, since: string): Promise<ProviderTransaction[]> {
+    const r = await this.get(`/data/v1/accounts/${account.external_account_uid}/transactions?from=${since}&to=${today()}`);
+    return r.results.map((t: any) => ({
+      externalId: t.transaction_id,
+      direction: t.amount >= 0 ? 'in' : 'out',
+      amount: Math.abs(new D(t.amount).times(100).toNumber()),
+      counterparty: t.merchant_name ?? t.meta?.counter_party_preferred_name ?? null,
+      reference: t.description ?? null,
+      date: String(t.timestamp).slice(0, 10),
+    }));
+  }
+
+  /** Card transactions for a linked credit card (AIS "cards" endpoint). */
+  async getCardTransactions(cardExternalId: string, since: string) {
+    const r = await this.get(`/data/v1/cards/${cardExternalId}/transactions?from=${since}&to=${today()}`);
+    return r.results as any[];
+  }
+
+  async submitPayment(): Promise<never> {
+    throw new UserError('Payment initiation via Open Banking is not enabled. Use manual confirmation.');
+  }
+  async getPaymentStatus() {
+    return { status: 'pending' as const };
+  }
+}
+
+export function providerFor(account: BankAccountRow): BankProvider {
+  switch (account.provider) {
+    case 'simulated': return new SimulatedBankProvider();
+    case 'starling_sandbox': return new StarlingSandboxProvider();
+    case 'open_banking': return new OpenBankingProvider();
+    case 'manual': return new ManualBankProvider();
+    default: throw new Error(`Unknown provider ${account.provider}`);
+  }
+}

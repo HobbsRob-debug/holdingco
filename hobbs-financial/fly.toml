@@ -1,0 +1,27 @@
+# Fly.io: one small machine + a 1 GB volume ≈ a few pounds a month.
+# fly launch --no-deploy && fly volumes create hobbs_data --size 1 --region lhr
+# fly secrets set DATA_ENCRYPTION_KEY=... STARLING_SANDBOX_TOKEN=...
+app = "hobbs-financial"
+primary_region = "lhr"
+
+[build]
+
+[env]
+  APP_ENV = "sandbox"
+  COOKIE_SECURE = "true"
+  BASE_URL = "https://hobbs-financial.fly.dev"
+
+[[mounts]]
+  source = "hobbs_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
