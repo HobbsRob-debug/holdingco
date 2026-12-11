@@ -318,7 +318,7 @@ financeRoutes.get('/banking', (c) => {
       ${card('Connections', html`<dl class="dl">
         <dt>Starling sandbox</dt><dd>${starlingBadge()} ${config.starling.signingKeyPath ? badge('ok', 'payment signing key') : badge('muted', 'no signing key — payments manual')}</dd>
         <dt>Open Banking</dt><dd>${config.openBanking.clientId ? badge('ok', `${config.openBanking.provider} configured`) : badge('pending', 'not configured')}</dd></dl>
-        <a class="btn small" href="/admin/banking/starling">${config.starling.sandboxToken || starlingConnection() ? 'Starling: link accounts / tokens' : 'Connect Starling sandbox'}</a>
+        <a class="btn small" href="/admin/banking/starling">${config.offlineDemo ? 'About Starling in this demo' : config.starling.sandboxToken || starlingConnection() ? 'Starling: link accounts / tokens' : 'Connect Starling sandbox'}</a>
         ${config.openBanking.clientId ? html`<form method="post" action="/admin/banking/open-banking/connect" class="inline">${csrf(c)}<button class="btn small">Connect a bank via Open Banking</button></form>` : ''}
         ${conns.length ? html`<ul class="list">${conns.map((k) => html`<li><span>${k.label}<small>${k.provider} · ${formatDateTime(k.created_at)}</small></span>${badge(k.status === 'active' ? 'ok' : 'muted', k.status)}</li>`)}</ul>` : ''}
         <p class="fine">Bank authentication and payment approval stay with the bank: consent and strong customer authentication happen on the bank's own screens.</p>`)}
@@ -395,6 +395,13 @@ function starlingBadge(): Html {
 }
 
 financeRoutes.get('/banking/starling', async (c) => {
+  if (config.offlineDemo) {
+    const body = html`${pageHead('Starling sandbox', 'Connecting is not available in the offline demo', html`<a class="btn ghost small" href="/admin/banking">Back to banking</a>`)}
+      ${card('Why this page is switched off', html`<p>This demo runs entirely inside your browser, with no server. Starling's API can only be reached from a server, so tokens cannot be used here.</p>
+        <p>The Starling customers and transactions you see in this demo were imported from the Starling developer sandbox when the file was built.</p>
+        <p>In the hosted version of Hobbs Financial this page is where you paste the sandbox tokens. It then links the accounts and syncs them every 15 minutes.</p>`)}`;
+    return c.html(page(c, { title: 'Starling sandbox', area: 'admin', active: 'banking', body }));
+  }
   const k = starlingConnection();
   const envToken = Boolean(config.starling.sandboxToken);
   let accounts: { accountUid: string; defaultCategory: string; name: string; currency: string }[] = [];
